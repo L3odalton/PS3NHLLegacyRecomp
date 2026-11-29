@@ -7,6 +7,7 @@
 #ifndef PS3RECOMP_CELL_SAVEDATA_H
 #define PS3RECOMP_CELL_SAVEDATA_H
 
+#include <stddef.h>
 #include "ps3emu/ps3types.h"
 #include "ps3emu/error_codes.h"
 
@@ -353,6 +354,20 @@ s32 cellSaveDataUserAutoLoad(u32 version, u32 userId, const char* dirName,
                              u32 errDialog, CellSaveDataSetBuf* setBuf,
                              CellSaveDataStatCallback funcStat,
                              CellSaveDataFileCallback funcFile, u32 container);
+
+/* [NHL local patch #328] Title file transform (see cellSaveData.c). probe() sees the first
+ * bytes of a file (up to 64) and says whether transform() wants it; transform() returns 1
+ * with a malloc'd *out when it changed the file (writing = 0 when the game reads it, 1 when
+ * the game writes the whole file at offset 0), else 0. */
+typedef struct cellSaveData_file_hook {
+    int (*probe)(const unsigned char* head, size_t n);
+    int (*transform)(const unsigned char* in, size_t n, int writing, unsigned char** out, size_t* out_n);
+    /* [NHL local patch #335] optional: 1 = this first part (DATA0000) starts a file the title split over
+     * DATA0000, DATA0001 ...; transform() then gets all parts joined (read only) and must keep the size
+     * and every byte past the first part. */
+    int (*multi)(const unsigned char* head, size_t n);
+} cellSaveData_file_hook;
+void cellSaveData_set_file_hook(const cellSaveData_file_hook* h);
 
 #ifdef __cplusplus
 }

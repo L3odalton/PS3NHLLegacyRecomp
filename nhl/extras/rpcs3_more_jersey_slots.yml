@@ -1,0 +1,24 @@
+# More jersey slots for RPCS3 (NHL Legacy Edition 1.01: BLUS31540 / BLES02153).
+#
+# Same change as the recomp's "More jersey slots" setting: the roster jersey table holds
+# 1000 jerseys instead of 749 (room table word at 0x1ACE7DC, jersey table id 123).
+#
+# Only needed for a roster that has MORE than 749 jerseys (saved by the recomp with the
+# setting on). Rosters with 749 or fewer are saved at the normal size by the recomp and load
+# in RPCS3 without this patch. While this patch is on, RPCS3 expects 1000-slot rosters, so
+# normal rosters will show as damaged: turn it on only for the big roster.
+#
+# Install: copy the block below into RPCS3's patches/imported_patch.yml (or use
+# Manage > Game Patches > Import), then tick it for the game.
+
+PPU-d4bbaf00a080a924e862c1b3f7705380a3499edb:
+  "More jersey slots (1000)":
+    Games:
+      "NHL Legacy":
+        BLES02153: [ 01.01 ]
+        BLUS31540: [ 01.01 ]
+    Author: "PS3NHLLegacyRecomp"
+    Notes: "Rosters hold 1000 jerseys instead of 749. Only for rosters with more than 749 jerseys; normal rosters show as damaged while it is on."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x01ACE7DC, 1000 ]

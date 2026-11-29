@@ -391,6 +391,34 @@ extern "C" void nhl_heap_slack(ppu_context* ctx)
     }
     if (slack && (uint32_t)ctx->gpr[4] >= min) ctx->gpr[4] = (uint32_t)ctx->gpr[4] + slack;
 }
+/* [NHL-333] Team record roster slots. func_00217928 (team record fill; matchup and in-game
+ * callers) walks the team's roster and gives each player a slot by category: skater flag 1
+ * from 18, other skaters from 37, goalie flag 1 from 0, other goalies from 20, and +20 more
+ * when func_004E1734() is set. func_00216E28 / func_00216680 then write the player at
+ * record + slot*0x270 (fields 0x2AA..0x42E plus the vtable+0x3C writer's). The 0x9678-byte
+ * record holds slots 0..59: slot 60's tail runs 8-12 bytes past the end. Team-pack clones of
+ * big AHL/DEL rosters (Mannheim 33, Wilkes-Barre 30) got slot 60+ -> heap and stack overrun
+ * -> the Play Now matchup crash/freeze (tmplay18-38; found by the heap guard, tmplay38:
+ * func_00216E28 called from 0x002181EC). Players whose slot would not fit are not written. */
+void func_004E1734(ppu_context* ctx);
+extern "C" int nhl_slot_ok(ppu_context* ctx, uint32_t site)
+{
+    const uint32_t slot = (uint32_t)ctx->gpr[7];
+    if (slot < 40) return 1;                              /* fits in either layout */
+    ppu_context* save = new ppu_context(*ctx);
+    func_004E1734(ctx);
+    const uint32_t alt = (uint32_t)ctx->gpr[3];
+    *ctx = *save; delete save;
+    const uint32_t eff = slot + (alt ? 20 : 0);
+    if (eff < 60) return 1;
+    static volatile long s_n = 0;
+    if (s_n++ < 20) {
+        std::fprintf(stderr, "[teams] roster slot %u%s does not fit the team record (slots 0-59): player not written (call 0x%08X)\n",
+                     slot, alt ? " (+20)" : "", site);
+        std::fflush(stderr);
+    }
+    return 0;
+}
 /* [NHL local patch #294] NHL_NO_CROWD: cuts the crowd where the game builds it, not in the
  * backend (#230 showed a backend skip leaves the sim as slow). Hand hooks tools/nhl_hooks.py
  * NOCROWD at the function entries.

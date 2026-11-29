@@ -477,12 +477,14 @@ static void pick_text(int x, int y, const wchar_t* s, HFONT f, COLORREF c)
     TextOutW(s_pick_dc, x, y, s, lstrlenW(s));
 }
 
+static int s_pick_saving;   /* [NHL local patch #335] the panel is for a save (title, keys, no back) */
+
 static void pick_draw(const SavePick* e, int n, int sel)
 {
     static int s_flip;
     const COLORREF text = RGB(235, 238, 242), dim = RGB(150, 158, 170);
     pick_rect(0, 0, PICK_W, PICK_H, RGB(16, 20, 28));
-    pick_text(40, 24, L"Load saved data", s_pick_big, text);
+    pick_text(40, 24, s_pick_saving ? L"Save data" : L"Load saved data", s_pick_big, text);
     pick_rect(40, 68, PICK_W - 80, 2, RGB(70, 80, 96));
     if (n == 0) {
         pick_text(40, 100, L"No saved data here.", s_pick_big, text);
@@ -503,7 +505,7 @@ static void pick_draw(const SavePick* e, int n, int sel)
         }
         if (g) s_gp_delete(g);
     }
-    pick_text(40, PICK_H - 44, n ? L"A / Enter: load      B / X: back" : L"B / X: back",
+    pick_text(40, PICK_H - 44, s_pick_saving ? L"A / Enter: save here" : n ? L"A / Enter: load      B / X: back" : L"B / X: back",
               s_pick_small, dim);
     GdiFlush();
     u32* out = s_pick_out[s_flip ^= 1];
@@ -535,7 +537,7 @@ static int savedata_picker_run(const SavePick* e, int n)
             if (next >= 0 && next < n) { sel = next; pick_draw(e, n, sel); }
         }
         if ((hit & 4) && n) done = 1;
-        if (hit & 8) { sel = -1; done = 1; }
+        if ((hit & 8) && !s_pick_saving) { sel = -1; done = 1; }
     }
     /* hold the panel until the button is up, or the game's menu sees the press */
     while (cellPad_menu_buttons() & 12) Sleep(16);
@@ -552,11 +554,20 @@ static int save_pick_cmp(const void* a, const void* b)
 
 /* The guest EA of the DirList entry the user chose, 0 for back. Newest first: the
  * game's "...A" folders are not spares but the save before last (it alternates,
- * play331), so they are real choices and the date is what tells them apart. */
-static uint32_t savedata_pick_load(uint32_t fixed, uint32_t fixed_n)
+ * play331), so they are real choices and the date is what tells them apart.
+ * [NHL local patch #335] new_name != 0: a save -- row 0 is "New Save Data" (that EA),
+ * the saves follow; no back (NHL had no way out of an unanswered save list). */
+static uint32_t savedata_pick_list(uint32_t fixed, uint32_t fixed_n, uint32_t new_name)
 {
-    SavePick* e = (SavePick*)calloc(fixed_n ? fixed_n : 1, sizeof *e);
-    if (!e) return fixed;
+    const uint32_t lead = new_name ? 1u : 0u;
+    SavePick* all = (SavePick*)calloc(fixed_n + lead + 1, sizeof *all);
+    if (!all) return new_name ? new_name : fixed;
+    if (lead) {
+        all[0].ea = new_name;
+        lstrcpyW(all[0].line1, L"New Save Data");
+        lstrcpyW(all[0].line2, L"Keep the saves below and start a new one");
+    }
+    SavePick* e = all + lead;
     const int gp = gp_init();
     for (uint32_t i = 0; i < fixed_n; i++) {
         char name[CELL_SAVEDATA_DIRNAME_SIZE], path[1024], sfo[1100], when[64] = "", second[300];
@@ -587,15 +598,20 @@ static uint32_t savedata_pick_load(uint32_t fixed, uint32_t fixed_n)
         MultiByteToWideChar(CP_UTF8, 0, second, -1, e[i].line2, 200);
     }
     qsort(e, fixed_n, sizeof *e, save_pick_cmp);
-    const int sel = savedata_picker_run(e, (int)fixed_n);
-    const uint32_t ea = sel >= 0 ? e[sel].ea : 0;
+    s_pick_saving = new_name != 0;
+    const int sel = savedata_picker_run(all, (int)(fixed_n + lead));
+    s_pick_saving = 0;
+    const uint32_t ea = sel >= 0 ? all[sel].ea : 0;
     for (uint32_t i = 0; i < fixed_n; i++) if (e[i].icon) s_gp_dispose(e[i].icon);
-    free(e);
+    free(all);
+    if (new_name) printf("[cellSaveData] save panel: %s%c", sel == 0 ? "new save" : "over an existing save", 10);
     return ea;
 }
+static uint32_t savedata_pick_load(uint32_t fixed, uint32_t fixed_n) { return savedata_pick_list(fixed, fixed_n, 0); }
 #else
 const u32* savedata_picker_frame(u32* w, u32* h) { *w = *h = 0; return NULL; }
 static uint32_t savedata_pick_load(uint32_t fixed, uint32_t fixed_n) { (void)fixed_n; return fixed; }
+static uint32_t savedata_pick_list(uint32_t fixed, uint32_t fixed_n, uint32_t new_name) { (void)fixed; (void)fixed_n; return new_name; }
 #endif
 
 /* List callback. The directory list is marshalled into the title's own
@@ -653,6 +669,7 @@ static s32 dispatch_func_select(uint32_t func_opd, const CellSaveDataDirList* di
     const uint32_t new_name = newd ? vm_read32(newd + 4) : 0;
     uint32_t pick = 0;
     if (is_save && new_name && fixed_n == 0) pick = new_name;
+    else if (is_save && new_name && fixed)   pick = savedata_pick_list(fixed, fixed_n, new_name);   /* #335: New or over a save */
     else if (fixed_n && fixed)               pick = is_save ? fixed : savedata_pick_load(fixed, fixed_n);
     else if (new_name)                       pick = new_name;
     else if (focus)                          pick = focus;
@@ -820,6 +837,8 @@ static u32 savedata_file_type(const char* save_path, const char* name)
          ? CELL_SAVEDATA_FILETYPE_SECUREFILE : t;
 }
 
+static const unsigned char* view_get(const char* file_path, size_t* n);   /* #328 */
+
 /* Enumerate files in a save directory. Returns count, fills fileList up to max. */
 static u32 enumerate_save_files(const char* save_path,
                                  CellSaveDataFileStat* fileList, u32 max)
@@ -847,6 +866,10 @@ static u32 enumerate_save_files(const char* save_path,
                 sz.HighPart = fd.nFileSizeHigh;
                 sz.LowPart  = fd.nFileSizeLow;
                 fileList[count].st_size = (u64)sz.QuadPart;
+                char full[1024]; size_t vn = 0;
+                snprintf(full, sizeof(full), "%s\\%s", save_path, fd.cFileName);
+                for (char* p = full; *p; p++) if (*p == '/') *p = '\\';
+                if (view_get(full, &vn)) fileList[count].st_size = (u64)vn;   /* #328 */
             }
             count++;
         } while (FindNextFileA(hFind, &fd));
@@ -881,6 +904,7 @@ static u32 enumerate_save_files(const char* save_path,
                 strncpy(fileList[count].fileName, de->d_name,
                         CELL_SAVEDATA_FILENAME_SIZE - 1);
                 fileList[count].st_size = (u64)st.st_size;
+                { size_t vn = 0; if (view_get(full, &vn)) fileList[count].st_size = (u64)vn; }   /* #328 */
 #ifdef _WIN32
                 fileList[count].st_atime = (s64)st.st_atime;
                 fileList[count].st_mtime = (s64)st.st_mtime;
@@ -903,6 +927,140 @@ static u32 enumerate_save_files(const char* save_path,
 #endif
 
     return count;
+}
+
+/* NHL_ROSTER_TRACE=1 (diagnostic): name the guest code that reads / writes an EA
+ * "PS3RosterFile" save, with its header words, so the roster load and save paths
+ * can be found (jersey-cap work, 2026-11-23). */
+extern void ppu_guest_callstack(const char* tag);
+static void roster_trace(const char* op, const char* path, const void* buf, u32 n, u32 off)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("NHL_ROSTER_TRACE"); on = (e && *e == '1'); }
+    if (!on || !buf || n < 0x30 || off != 0 || memcmp(buf, "PS3", 3) != 0) return;
+    const unsigned char* b = (const unsigned char*)buf;
+    #define RT_BE(o) ((u32)b[o] << 24 | (u32)b[(o)+1] << 16 | (u32)b[(o)+2] << 8 | b[(o)+3])
+    printf("[ROSTER] %s '%s' n=%u magic=%.15s w10=%08X w14=%u w18=%u w1C=%u w20=%u size=%08X crc28=%08X w2C=%08X\n",
+           op, path, n, (const char*)b, RT_BE(0x10), RT_BE(0x14), RT_BE(0x18), RT_BE(0x1C), RT_BE(0x20),
+           RT_BE(0x24), RT_BE(0x28), RT_BE(0x2C));
+    #undef RT_BE
+    fflush(stdout);
+    ppu_guest_callstack(op);
+}
+
+/* [NHL local patch #328] Title file transform: lets a title present a save file to the game
+ * in another form than the one on disk (sizes in the file list and READ both come from the
+ * transformed view), and store what the game writes in another form (single whole-file
+ * writes at offset 0 only). NHL uses it to give rosters more jersey slots in memory while
+ * keeping the files on disk at the stock size. A file the hook does not change is untouched. */
+static cellSaveData_file_hook g_file_hook;
+void cellSaveData_set_file_hook(const cellSaveData_file_hook* h)
+{
+    if (h) g_file_hook = *h; else memset(&g_file_hook, 0, sizeof(g_file_hook));
+}
+
+/* [NHL local patch #329] The host folder holding the save directories (title code that
+ * looks at its saves outside a cellSaveData call). */
+const char* cellSaveData_get_root(void) { return s_save_root; }
+
+static struct {
+    char path[1024];
+    u64 disk_size; s64 disk_mtime;
+    int changed;            /* 0: present the file as it is */
+    unsigned char* data; size_t n;
+} g_view;
+
+static void view_drop(void)
+{
+    free(g_view.data);
+    memset(&g_view, 0, sizeof(g_view));
+}
+
+/* [NHL local patch #335] file_path (ending in digits, e.g. DATA0000) and the parts after it
+ * (DATA0001, DATA0002 ... while they exist), joined; malloc'd, NULL if unreadable. */
+static unsigned char* read_parts(const char* first, size_t* total)
+{
+    const size_t L = strlen(first);
+    size_t d = 0;
+    while (d < L && first[L - 1 - d] >= '0' && first[L - 1 - d] <= '9') d++;
+    *total = 0;
+    if (d == 0 || d > 8) return NULL;
+    const unsigned long base = strtoul(first + L - d, NULL, 10);
+    unsigned char* all = NULL;
+    size_t n = 0;
+    for (unsigned long i = base; i < base + 64; i++) {
+        char path[1024];
+        snprintf(path, sizeof(path), "%.*s%0*lu", (int)(L - d), first, (int)d, i);
+        HOST_STAT_T st;
+        if (HOST_STAT(path, &st) != 0 || st.st_size <= 0 || n + (size_t)st.st_size > 0x10000000u) break;
+        FILE* fp = fopen(path, "rb");
+        if (!fp) break;
+        unsigned char* grown = (unsigned char*)realloc(all, n + (size_t)st.st_size);
+        if (!grown) { fclose(fp); free(all); return NULL; }
+        all = grown;
+        const size_t got = fread(all + n, 1, (size_t)st.st_size, fp);
+        fclose(fp);
+        if (got != (size_t)st.st_size) { free(all); return NULL; }
+        n += got;
+    }
+    *total = n;
+    return all;
+}
+
+/* The transformed view of file_path, or NULL when the file is presented as it is. */
+static const unsigned char* view_get(const char* file_path, size_t* n)
+{
+    if (!g_file_hook.probe || !g_file_hook.transform) return NULL;
+    HOST_STAT_T st;
+    if (HOST_STAT(file_path, &st) != 0) return NULL;
+    if (g_view.path[0] && !strcmp(g_view.path, file_path) &&
+        g_view.disk_size == (u64)st.st_size && g_view.disk_mtime == (s64)st.st_mtime) {
+        *n = g_view.n;
+        return g_view.changed ? g_view.data : NULL;
+    }
+    view_drop();
+    snprintf(g_view.path, sizeof(g_view.path), "%s", file_path);
+    g_view.disk_size = (u64)st.st_size; g_view.disk_mtime = (s64)st.st_mtime;
+    FILE* fp = fopen(file_path, "rb");
+    if (!fp) { g_view.path[0] = 0; return NULL; }
+    unsigned char head[64];
+    size_t hn = fread(head, 1, sizeof(head), fp);
+    if (g_file_hook.probe(head, hn) && g_file_hook.multi && g_file_hook.multi(head, hn) &&
+        st.st_size > 0 && (u64)st.st_size < 0x10000000ull) {   /* #335: a split file, as one */
+        size_t total = 0;
+        unsigned char* all = read_parts(file_path, &total);
+        unsigned char* out = NULL; size_t on = 0;
+        const size_t first = (size_t)st.st_size;
+        if (all && total >= first && g_file_hook.transform(all, total, 0, &out, &on) && out) {
+            if (on == total && memcmp(out + first, all + first, total - first) == 0) {
+                g_view.changed = 1; g_view.data = out; g_view.n = first;
+                printf("[cellSaveData] '%s' presented converted (%zu of %zu bytes in the first part)\n", file_path, first, total);
+            } else {
+                printf("[cellSaveData] '%s': conversion changed more than the first part, presented as it is\n", file_path);
+                free(out);
+            }
+        }
+        free(all);
+        fclose(fp);
+        *n = g_view.n;
+        return g_view.changed ? g_view.data : NULL;
+    }
+    if (g_file_hook.probe(head, hn) && st.st_size > 0 && (u64)st.st_size < 0x10000000ull) {
+        unsigned char* all = (unsigned char*)malloc((size_t)st.st_size);
+        if (all) {
+            fseek(fp, 0, SEEK_SET);
+            size_t got = fread(all, 1, (size_t)st.st_size, fp);
+            unsigned char* out = NULL; size_t on = 0;
+            if (got == (size_t)st.st_size && g_file_hook.transform(all, got, 0, &out, &on) && out) {
+                g_view.changed = 1; g_view.data = out; g_view.n = on;
+                printf("[cellSaveData] '%s' presented as %zu bytes (on disk %zu)\n", file_path, on, got);
+            }
+            free(all);
+        }
+    }
+    fclose(fp);
+    *n = g_view.n;
+    return g_view.changed ? g_view.data : NULL;
 }
 
 /* Execute file callback: read/write/delete files in the save directory */
@@ -933,6 +1091,17 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
 
     switch (set->fileOperation) {
     case CELL_SAVEDATA_FILEOP_READ: {
+        size_t vn = 0;
+        const unsigned char* view = view_get(file_path, &vn);
+        if (view) {   /* #328: serve the transformed file */
+            size_t off = set->fileOffset < vn ? (size_t)set->fileOffset : vn;
+            size_t got = (size_t)set->fileSize;
+            if (got > set->fileBufSize) got = set->fileBufSize;
+            if (got > vn - off) got = vn - off;
+            memcpy(set->fileBuf, view + off, got);
+            roster_trace("read", file_path, set->fileBuf, (u32)got, set->fileOffset);
+            return (s32)got;
+        }
         FILE* fp = fopen(file_path, "rb");
         if (!fp) {
             printf("[cellSaveData] file read: cannot open '%s'\n", file_path);
@@ -950,17 +1119,40 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
         size_t got = fread(set->fileBuf, 1, read_size, fp);
         int failed = ferror(fp);
         if (fclose(fp) != 0) failed = 1;
+        roster_trace("read", file_path, set->fileBuf, (u32)got, set->fileOffset);
         return failed ? CELL_SAVEDATA_ERROR_ACCESS_ERROR : (s32)got;
     }
 
     case CELL_SAVEDATA_FILEOP_WRITE:
     case CELL_SAVEDATA_FILEOP_WRITE_NOTRUNC: {
         ensure_dirs(save_path);
+        if (g_view.path[0] && !strcmp(g_view.path, file_path)) view_drop();
         const char* mode;
         if (set->fileOperation == CELL_SAVEDATA_FILEOP_WRITE && set->fileOffset == 0) {
             mode = "wb";
         } else {
             mode = "r+b";
+        }
+        if (set->fileOffset == 0 && g_file_hook.probe && g_file_hook.transform) {
+            /* #328: a whole file the title stores in another form (always truncates) */
+            size_t n = (size_t)set->fileSize;
+            if (n > set->fileBufSize) n = set->fileBufSize;
+            unsigned char* out = NULL; size_t on = 0;
+            const unsigned char* in = (const unsigned char*)set->fileBuf;
+            const int hooked = g_file_hook.probe(in, n < 64 ? n : 64);
+            if (hooked && g_file_hook.transform(in, n, 1, &out, &on) && out) {
+                roster_trace("write", file_path, set->fileBuf, (u32)n, 0);
+                FILE* fo = fopen(file_path, "wb");
+                int failed = !fo || fwrite(out, 1, on, fo) != on;
+                if (fo && fclose(fo) != 0) failed = 1;
+                free(out);
+                printf("[cellSaveData] '%s' stored as %zu bytes (game wrote %zu)%s\n", file_path, on, n,
+                       failed ? " FAILED" : "");
+                if (failed) return CELL_SAVEDATA_ERROR_ACCESS_ERROR;
+                if (set->fileType == CELL_SAVEDATA_FILETYPE_SECUREFILE) pfd_add(save_path, name);
+                return (s32)n;
+            }
+            if (hooked) mode = "wb";   /* kept as written; it starts the file, so drop any longer old one */
         }
         FILE* fp = fopen(file_path, mode);
         if (!fp) {
@@ -979,6 +1171,7 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
         }
         size_t write_size = (size_t)set->fileSize;
         if (write_size > set->fileBufSize) write_size = set->fileBufSize;
+        roster_trace("write", file_path, set->fileBuf, (u32)write_size, set->fileOffset);
         size_t wrote = fwrite(set->fileBuf, 1, write_size, fp);
         int failed = wrote != write_size;
         if (fclose(fp) != 0) failed = 1;
@@ -988,6 +1181,7 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
     }
 
     case CELL_SAVEDATA_FILEOP_DELETE:
+        if (g_view.path[0] && !strcmp(g_view.path, file_path)) view_drop();
         remove(file_path);
         return 0;
 

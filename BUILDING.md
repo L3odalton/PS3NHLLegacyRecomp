@@ -67,12 +67,19 @@ python ps3recomp\ps3recomp-master\tools\ppu_loader.py bin\EBOOT_v101.elf -o nhl\
 python ps3recomp\ps3recomp-master\tools\ppu_lifter.py bin\EBOOT_v101.elf --functions nhl\out\EBOOT_v101.functions.json --hle-stubs nhl\out\EBOOT_v101.imports.json --code-end 0x1a62e4c --chunks 256 --output nhl\port\recompiled
 ```
 
-Then run the post-lift steps and the SPU lift, in this order. `nhl_hooks.py` patches the
-SPU code as well, so it has to come after the SPU lift.
+Then run the post-lift steps, the 32-team lift and the SPU lift, in this order:
+- `nhl_t32_extract.py` needs the stock functions exactly as lifted, so it runs before the
+  hooks;
+- `nhl_hooks.py` patches the SPU code and the 32-team copies as well, so it runs last.
 
 ```bat
 python -I tools\nhl_restore_preamble.py
 python -I tools\nhl_ppu_flags.py "nhl\port\recompiled\ppu_recomp_*.cpp"
+python -I tools\nhl_t32_lift.py nhl\t32\t32_patch.json nhl\t32\baseline --baseline
+python -I tools\nhl_t32_lift.py nhl\t32\t32_patch.json nhl\t32\patched
+python -I tools\nhl_ppu_flags.py "nhl\t32\baseline\recompiled\ppu_recomp_*.cpp"
+python -I tools\nhl_ppu_flags.py "nhl\t32\patched\recompiled\ppu_recomp_*.cpp"
+python -I tools\nhl_t32_extract.py
 python -I tools\nhl_spu_lift.py
 python -I tools\nhl_hooks.py
 python -I tools\nhl_hooks.py --check
@@ -84,19 +91,38 @@ The steps do this:
 - `nhl_ppu_flags.py` removes dead CR/XER flag writes (LOCAL_PATCHES #272). Keep the
   pattern in quotes: the script expands it itself, and 257 file names are too long for
   one Windows command line.
+- The two `nhl_t32_lift.py` runs lift the EBOOT twice more (#329):
+  - once unchanged (`--baseline`);
+  - once with Puck Peak's 32-team patch written into a copy (`nhl/t32/t32_patch.json`;
+    the words of their RPCS3 patch, MIT).
+
+  `nhl_t32_extract.py` compares the two lifts:
+  - it writes every function the patch changes as a `func_X_t32` copy into
+    `nhl/port/nhl_t32_funcs.cpp`;
+  - it puts a switch line into each stock function: the copy runs while 32 teams is on.
+
+  Each lift takes about as long as the main one.
 - `nhl_spu_lift.py` lifts the Job Manager stage-0 kernel, the 56 SPU programs and the
   360 jobs into `nhl/port/spu/`. It then runs `nhl_spu_dual.py` to write the AVX2 twin
   into `nhl/port/spu_avx2/`. This takes a few minutes. `docs/notes/SPU_RECON.md` explains
   the layout.
 - `nhl_hooks.py` re-inserts the port's hooks into the lifted PPU and SPU code: VP6 bridge,
   heap slack, RefPack, timing steps, native Edge, no-crowd, save-back and skip-intro.
-  `--check` must report every hook as present.
+  - It also applies the 55 league and team hooks (#332-#339), which are stored as data in
+    `tools/nhl_hooks_data.py`.
+  - Each of those is applied only to a function whose lifted text has the expected md5. A
+    different lifter or EBOOT therefore shows up as an error, not as a hook in the wrong
+    place.
+  - `--check` must report every hook as present.
 
-A clean run of these steps on the 1.01 EBOOT matches the release tree byte for byte:
-- all SPU code is identical;
-- 249 of the 258 PPU files are identical;
-- the other 9 differ only by old diagnostic probes, which are switched off in the release
-  tree and absent from a fresh lift, and by one comment character.
+A clean run of these steps on the 1.01 EBOOT (last checked 2026-11-29, all 55 league and team
+hooks) builds an exe that boots like the release one, and its code matches the release tree:
+- all SPU code is identical (1,679 files);
+- 231 of the 257 PPU files are identical;
+- 18 files (17 PPU + nhl_t32_funcs.cpp) have the same lines, but the hook script puts a few
+  declaration lines in a different place;
+- the other 8 differ only by old diagnostic probes, which are switched off in the release tree
+  and absent from a fresh lift, a trailing space, and one comment character.
 
 ## 3. Compile
 
@@ -154,6 +180,10 @@ For development:
 | `tools/nhl_ppu_flags.py` | Dead flag-write removal for lifted PPU code |
 | `tools/nhl_spu_lift.py` / `nhl_spu_dual.py` | SPU lift and AVX2 twin generation |
 | `tools/nhl_restore_preamble.py` | Restores the hand-written `ppu_recomp.h` preamble |
+| `tools/nhl_t32_lift.py`, `nhl_t32_extract.py` | The 32-team lift and its function copies (#329) |
+| `tools/nhl_hooks_gen.py` | Maintainers: rewrites `nhl_hooks_data.py` after a hook is changed by hand in the lifted code |
+| `tools/nhl_t32_schedules.py`, `nhl_t32_ahl_schedules.py`, `nhl_t32_sched_inc.py` | Fetch the real NHL / AHL calendars into `nhl/t32/*.json` and turn them into `nhl/port/nhl_t32_sched.inc` (both already in the repo) |
+| `tools/nhl_teampack_logos.py` | Team packs: one image per team -> the game's five logo files ([docs/TEAMPACKS.md](docs/TEAMPACKS.md)) |
 | `tools/run_nhl.ps1` | Dev boot with logs and a debug-console dump at the end |
 | `tools/prof_hot.ps1`, `prof_agg.ps1`, `nhl_order.py` | Profiling helpers |
 | `tools/deck_profmatch.sh` | Records a match profile on a Steam Deck over SSH (fill in your own host) |

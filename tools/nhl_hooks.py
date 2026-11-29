@@ -27,9 +27,21 @@ Hooks:
   SKIPINTRO   func_00FB4804 (FlowBoot::Start): NHL_SKIP_INTRO switch, beq at 0x00FB4834 always
               taken (LOCAL_PATCHES #297; the data byte is written in boot_main.cpp).
 
+  LEAGUES     the more-leagues / more-teams / team-pack / pack-Season hooks (LOCAL_PATCHES #332-#335) and the
+              jersey-name / team-text wrappers (#338, #339): 55 functions, data in nhl_hooks_data.py (written by
+              nhl_hooks_gen.py). A 'wrap' entry renames the lifted function static func_X_game and puts the
+              hand-written func_X before it. Each edit is applied only to
+              a function whose text has the md5 the lift leaves, so these hooks need nhl_t32_extract.py to have
+              run first (the 32-team switch lines are part of that text; 4 entries patch the 32-team copies in
+              nhl/port/nhl_t32_funcs.cpp). Also copies nhl/port/handwritten/nhl_tid.h into recompiled/.
+
 After a relift, also run nhl_ppu_flags.py over recompiled/ppu_recomp_*.cpp (#272) and put back
-ppu_recomp.h's hand-written memory paths (#147, #261, #271).
+ppu_recomp.h's hand-written memory paths (#147, #261, #271); then the 32-team lift + nhl_t32_extract.py
+(BUILDING.md), then this script.
 """
+import hashlib
+import re
+import shutil
 import glob
 import os
 import sys
@@ -330,9 +342,143 @@ def apply_dmaloop_hooks(check_only):
     return ok
 
 
+# League / team hooks (#332-#335), as data (nhl_hooks_data.py; see nhl_hooks_gen.py).
+PORT = os.path.join(RECOMP, "..")
+TID_SRC = os.path.join(PORT, "handwritten", "nhl_tid.h")
+LG_HEAD = re.compile(r"^void (func_[0-9A-F]{8})(_t32)?\(ppu_context\* ctx\) \{(\s+/\*.*\*/)?$")
+# [#338] An entry with 'wrap': the lifted function is renamed static func_X_game and the hand-written
+# func_X (the wrapper, which calls it) goes before it, after a forward declaration.
+LG_GAME = re.compile(r"^static void (func_[0-9A-F]{8})_game\(ppu_context\* ctx\) \{$")
+
+
+def _md5(lines):
+    return hashlib.md5("\n".join(lines).encode("latin-1")).hexdigest()
+
+
+def _league_file(path, entries, check_only):
+    """Applies the entries whose functions are in one file. Returns (present, applied, errors)."""
+    with open(path, "r", encoding="latin-1", newline="") as f:
+        text = f.read()
+    eol = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(eol)
+    starts, games = {}, set()
+    for i, l in enumerate(lines):
+        g = LG_GAME.match(l)
+        if g and g.group(1) in entries and "wrap" in entries[g.group(1)] and not entries[g.group(1)]["t32"]:
+            starts[g.group(1)] = i   # already wrapped: the lifted body is func_X_game
+            games.add(g.group(1))
+            continue
+        m = LG_HEAD.match(l)
+        if m and m.group(1) in entries and m.group(1) not in games and bool(m.group(2)) == entries[m.group(1)]["t32"]:
+            starts[m.group(1)] = i
+    present = applied = errors = 0
+    done = set()
+    for name in sorted(starts, key=lambda k: -starts[k]):   # bottom-up: earlier indices stay valid
+        e, s = entries[name], starts[name]
+        end = next(i for i in range(s + 1, len(lines)) if lines[i] == "}")
+        fn = lines[s:end + 1]
+        wrapped = name in games
+        if wrapped:
+            fn[0] = f"void {name}(ppu_context* ctx) {{"
+        h = _md5(fn)
+        if h == e["md5"] and (wrapped or "wrap" not in e):
+            done.add(name)
+            continue
+        tag = f"{name}{'_t32' if e['t32'] else ''}"
+        if check_only:
+            print(f"  LEAGUES {tag}: MISSING (would go in {os.path.basename(path)})")
+            errors += 1
+            continue
+        if h != e["base_md5"] and h != e["md5"]:
+            print(f"  LEAGUES {tag}: the lifted text is not the expected one "
+                  f"(another lifter / EBOOT, or nhl_t32_extract.py not run); nothing changed in it")
+            errors += 1
+            continue
+        if h != e["md5"]:
+            for i, old, new in sorted(e["ops"], key=lambda o: -o[0]):
+                assert fn[i:i + len(old)] == old, name
+                fn[i:i + len(old)] = new
+        assert _md5(fn) == e["md5"], name
+        if "wrap" in e:
+            fn[0] = f"static void {name}_game(ppu_context* ctx) {{"
+            if not wrapped:
+                fn = [f"static void {name}_game(ppu_context* ctx);"] + list(e["wrap"]) + fn
+        lines[s:end + 1] = fn
+        done.add(name)
+        applied += 1
+    # Declarations: each one above the FIRST hooked function of this file that needs it (a wrapped
+    # function: above its forward declaration).
+    starts = {}
+    for i, l in enumerate(lines):
+        m = LG_HEAD.match(l)
+        if m and m.group(1) in done and bool(m.group(2)) == entries[m.group(1)]["t32"]:
+            starts.setdefault(m.group(1), i)
+    for name in done:
+        if "wrap" in entries[name]:
+            fwd = f"static void {name}_game(ppu_context* ctx);"
+            if fwd in lines:
+                starts[name] = lines.index(fwd)
+    first = {}
+    for name, s in starts.items():
+        for d in entries[name]["decls"]:
+            first[d] = min(first.get(d, s), s)
+    missing = [(s, d) for d, s in first.items() if d not in lines[:s]]
+    if missing and check_only:
+        for s, d in missing:
+            print(f"  LEAGUES {os.path.basename(path)}: declaration MISSING before line {s + 1}: {d[:70]}")
+        errors += len(missing)
+    elif missing:
+        for s, d in sorted(missing, key=lambda x: -x[0]):   # bottom-up; same-line ones keep their order
+            lines.insert(s, d)
+    present = len(done) - applied
+    if applied or (missing and not check_only):
+        with open(path, "w", encoding="latin-1", newline="") as f:
+            f.write(eol.join(lines))
+    return present, applied, errors, set(starts) | done
+
+
+def apply_league_hooks(check_only):
+    sys.path.insert(0, HERE)
+    import nhl_hooks_data
+    ok = True
+    tid = os.path.join(RECOMP, "nhl_tid.h")
+    same = os.path.exists(tid) and open(tid, "rb").read() == open(TID_SRC, "rb").read()
+    if not same:
+        if check_only:
+            print("  LEAGUES: recompiled/nhl_tid.h MISSING")
+            ok = False
+        else:
+            shutil.copyfile(TID_SRC, tid)
+    stock = {e["func"]: e for e in nhl_hooks_data.HOOKS if not e["t32"]}
+    t32 = {e["func"]: e for e in nhl_hooks_data.HOOKS if e["t32"]}
+    tot = [0, 0, 0]
+    found = set()
+    for path in sorted(glob.glob(os.path.join(RECOMP, "ppu_recomp_[0-9]*.cpp"))):
+        with open(path, "r", encoding="latin-1", newline="") as f:
+            text = f.read()
+        if not any(("void %s(ppu_context* ctx) {" % k) in text for k in stock):
+            continue
+        p, a, er, names = _league_file(path, stock, check_only)
+        tot[0] += p; tot[1] += a; tot[2] += er; found |= names
+    t32_file = os.path.join(PORT, "nhl_t32_funcs.cpp")
+    if t32:
+        if not os.path.exists(t32_file):
+            print("  LEAGUES: nhl/port/nhl_t32_funcs.cpp not found (run nhl_t32_extract.py first)")
+            return False
+        p, a, er, names = _league_file(t32_file, t32, check_only)
+        tot[0] += p; tot[1] += a; tot[2] += er
+        found |= {"t32:" + n for n in names}
+    lost = [k for k in stock if k not in found] + [k + "_t32" for k in t32 if "t32:" + k not in found]
+    for k in lost:
+        print(f"  LEAGUES {k}: FUNCTION NOT FOUND")
+    print(f"  LEAGUES: {tot[0]} present, {tot[1]} applied, {tot[2] + len(lost)} failed (of {len(nhl_hooks_data.HOOKS)})")
+    return ok and tot[2] == 0 and not lost
+
+
 def main():
     check_only = "--check" in sys.argv
     ok = all([apply_hook(h, check_only) for h in HOOKS]) and apply_edge_hooks(check_only)
+    ok = apply_league_hooks(check_only) and ok
     ok = apply_spu_hooks("EAL3", EAL3_FILE, EAL3_FUNC, EAL3_MARKER, EAL3_HOOKS, EAL3_DECLS, check_only) and ok
     ok = apply_spu_hooks("EAL3H", EAL3_FILE, EAL3_FUNC, EAL3H_MARKER, EAL3H_HOOKS, EAL3H_DECLS, check_only) and ok
     ok = apply_spu_hooks("CMDSCAN", CMDSCAN_FILE, CMDSCAN_FUNC, CMDSCAN_MARKER, CMDSCAN_HOOKS, CMDSCAN_DECLS, check_only) and ok

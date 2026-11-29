@@ -123,8 +123,15 @@ extern "C" void ps3_vfs_ps3game_fallback(char* path, size_t cap);
 
 /* Translate a guest path to a host path under ppu_vfs_root. Known PS3 mount
  * prefixes are stripped; the rest is appended to the root. */
+/* [NHL local patch #329] Title hook: a guest path the title serves from a host file of
+ * its own (NHL's 32-team league files, fitted at boot). Returns nonzero with `out` set,
+ * or 0 to translate normally. */
+extern "C" int (*ps3_fs_guest_override)(const char* guest, char* out, size_t cap);
+int (*ps3_fs_guest_override)(const char* guest, char* out, size_t cap) = nullptr;
+
 static void host_path(char* out, size_t cap, const char* guest)
 {
+    if (ps3_fs_guest_override && ps3_fs_guest_override(guest, out, cap)) return;
     const char* rel = guest;
     /* /dev_hdd0 overlays the installed game-update dir (a disc title patched to
      * e.g. v1.30 runs the update's EBOOT and reads its patchN.farc from
@@ -191,6 +198,9 @@ static void host_path(char* out, size_t cap, const char* guest)
     for (char* p = out; *p; p++) if (*p == '\\') *p = '/';
     ps3_vfs_ps3game_fallback(out, cap);
 }
+
+/* [NHL local patch #329] The host path of a guest path, for title code. */
+extern "C" void ps3_fs_translate(const char* guest, char* out, size_t cap) { host_path(out, cap, guest); }
 
 /* ---- fd / dir handle tables ---- */
 #define FS_MAX 256

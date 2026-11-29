@@ -5,7 +5,7 @@
 //
 // Args (dev): --install <dir> (default: the launcher's folder),
 //             --eboot-elf <file> (a decrypted 1.01 ELF, until SELF decryption lands),
-//             --page <0-4> (open on a home page: play, graphics, mods, game files, help).
+//             --page <0-5> (open on a home page: play, graphics, game patch, mods, game files, help).
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <windows.h>
 #include <d3d11.h>
@@ -194,8 +194,8 @@ std::vector<uint8_t> find_photo(const fs::path& install, const std::string& game
 // ---- app state ---------------------------------------------------------------
 
 enum class Screen { Setup, Installing, Home };
-enum Page { kPlay, kGraphics, kMods, kFiles, kHelp, kPages };
-const char* const kPageNames[kPages] = { "PLAY", "GRAPHICS", "MODS", "GAME FILES", "HELP" };
+enum Page { kPlay, kGraphics, kPatch, kMods, kFiles, kHelp, kPages };
+const char* const kPageNames[kPages] = { "PLAY", "GRAPHICS", "GAME PATCH", "MODS", "GAME FILES", "HELP" };
 
 // [video] msaa choices (#249): the game's antialiased surfaces get this many samples
 struct MsaaChoice { const char* label; const char* value; };
@@ -234,6 +234,11 @@ struct App {
     bool no_crowd = false;    // [video] no_crowd = 2 (#295)
     bool ice_bounce = true;   // [video] ice_bounce = 0 turns it off (#298)
     bool skip_intro = false;  // [game] skip_intro = 1 (#297)
+    bool jersey_cap = true;   // [game] jersey_cap = 1 (#328, default on)
+    bool team32 = false;      // [game] team32 = 0 (#329, Puck Peak's 32 teams, default off)
+    int team32_season = 5;    // [game] team32_season = 2021 + this (#330, default 2026 = 2026-27)
+    bool stock_names = false; // [game] stock_names = 0 (#331, the game's own team names on custom rosters)
+    bool more_leagues = false; // [game] more_leagues = 0 (#332, league ids 22-31 for modded rosters)
     int um_gain = 2;          // #320: index into kUmGain ([game] usermusic_gain, dB)
     int msaa = 2;            // index into kMsaa (#249)
     int aniso = 4;            // index into kAniso (#252)
@@ -349,6 +354,11 @@ struct App {
         no_crowd = ini.get("video", "no_crowd", "0") != "0";
         ice_bounce = ini.get("video", "ice_bounce", "1") != "0";
         skip_intro = ini.get("game", "skip_intro", "0") == "1";
+        jersey_cap = ini.get("game", "jersey_cap", "1") != "0";
+        team32 = ini.get("game", "team32", "0") == "1";
+        team32_season = std::clamp(atoi(ini.get("game", "team32_season", "2026").c_str()) - 2021, 0, 5);
+        stock_names = ini.get("game", "stock_names", "0") == "1";
+        more_leagues = ini.get("game", "more_leagues", "0") == "1";
         { const int g = atoi(ini.get("game", "usermusic_gain", "12").c_str());
           um_gain = g >= 18 ? 3 : g >= 12 ? 2 : g >= 6 ? 1 : 0; }
         { const int s = atoi(ini.get("video", "msaa", "4").c_str());
@@ -384,6 +394,11 @@ struct App {
         ini.set("video", "no_crowd", no_crowd ? "2" : "0");
         ini.set("video", "ice_bounce", ice_bounce ? "1" : "0");
         ini.set("game", "skip_intro", skip_intro ? "1" : "0");
+        ini.set("game", "jersey_cap", jersey_cap ? "1" : "0");
+        ini.set("game", "team32", team32 ? "1" : "0");
+        ini.set("game", "team32_season", std::to_string(2021 + team32_season));
+        ini.set("game", "stock_names", stock_names ? "1" : "0");
+        ini.set("game", "more_leagues", more_leagues ? "1" : "0");
         { static const char* const g[] = { "0", "6", "12", "18" }; ini.set("game", "usermusic_gain", g[um_gain & 3]); }
         ini.set("video", "msaa", kMsaa[msaa].value);
         ini.set("video", "aniso", kAniso[aniso].value);
@@ -925,15 +940,57 @@ void draw_graphics(App& app, float cw)
                               "Light bouncing up from the ice onto the players' jerseys and gear, as on the PS3. Off "
                               "gives darker, flatter jerseys (a matter of taste). Applies when you press PLAY.", cw);
 
-    ui::section("GAME");
-    changed |= ui::toggle_row("Skip the intro", &app.skip_intro,
-                              "Goes straight to the main menu: no intro video, legal screen, Press Start or autosave "
-                              "notice (autosave stays on). From Puck Peak's RPCS3 patch. Applies when you press PLAY.", cw);
+    ui::section("AUDIO");
     static const char* const um_gain[] = { "Game default", "Loud (+6 dB)", "Louder (+12 dB)", "Loudest (+18 dB)" };
     changed |= ui::choice_row("Your music volume", &app.um_gain, um_gain, 4,
                               "Volume of your own songs, goal horns and goal songs from the music folder (Custom "
                               "Audio). The game plays them much quieter than its own sounds. Applies when you press "
                               "PLAY.", cw);
+    if (changed) app.save_video();
+    ui::gap(20);
+}
+
+// Game patches: changes to the game itself (Puck Peak's patches, the roster / league limits). Same
+// [game] settings in nhl_settings.ini as before; they only moved here from the Graphics page.
+void draw_patch(App& app, float cw)
+{
+    heading("GAME PATCH");
+    bool changed = false;
+    app.focus_here();
+    ui::section("GAME");
+    changed |= ui::toggle_row("Skip the intro", &app.skip_intro,
+                              "Goes straight to the main menu: no intro video, legal screen, Press Start or autosave "
+                              "notice (autosave stays on). From Puck Peak's RPCS3 patch. Applies when you press PLAY.", cw);
+
+    ui::section("TEAMS AND ROSTERS");
+    changed |= ui::toggle_row("More jersey slots", &app.jersey_cap,
+                              "Rosters hold 1000 jerseys instead of 749. Your roster files stay the normal size and "
+                              "keep working on RPCS3 and a PS3, unless you go past 749 jerseys (that roster then "
+                              "needs the matching RPCS3 patch). Applies when you press PLAY.", cw);
+    changed |= ui::toggle_row("32 teams (Puck Peak)", &app.team32,
+                              "Puck Peak's 32-team patch built in: Seattle and Vegas in Season and Be a GM, and the "
+                              "real calendar of the chosen season. Your roster is converted as it loads (Seattle and "
+                              "Vegas in slots 30 / 31, Coachella Valley and Henderson as custom teams). Season and Be a "
+                              "GM saves made with it need it on. Applies when you press PLAY.", cw);
+    static const char* const t32_seasons[] = { "2021-22", "2022-23", "2023-24", "2024-25", "2025-26", "2026-27" };
+    changed |= ui::choice_row("32 teams: season", &app.team32_season, t32_seasons, 6,
+                              "The season the game shows with 32 teams on: the year in the menus, players' ages and "
+                              "contract years. Pick the season your roster is for. Applies when you press PLAY.", cw);
+    changed |= ui::toggle_row("Stock team names", &app.stock_names,
+                              "Gives every team of a custom roster the game's own full name back as it loads (NHL, AHL, "
+                              "Europe, juniors, national teams), so names show in game when a roster renamed them. "
+                              "Cities, abbreviations and logos stay the roster's; your own custom teams keep their "
+                              "names. The roster keeps the stock names if you save it. "
+                              "Applies when you press PLAY.", cw);
+
+    ui::section("MODDING");
+    changed |= ui::toggle_row("More leagues (for modders)", &app.more_leagues,
+                              "Lets a roster put teams in 10 new leagues (league ids 22-31; 16-21 are the game's own "
+                              "groups). Each new league that has teams shows in Play Now after Custom Teams. Names: "
+                              "league_names = 22=Name;23=Name under [game] in nhl_settings.ini (default LEAGUE 22 "
+                              "...). Rosters stay normal unless a team is in a new league; such a roster then needs "
+                              "this on. A team pack mod (like the KHL example) turns this on by itself and also "
+                              "plays its league in Season. Applies when you press PLAY.", cw);
     if (changed) app.save_video();
     ui::gap(20);
 }
@@ -1445,7 +1502,7 @@ void draw_frame(App& app)
     app.page_t = std::min(1.0f, app.page_t + dt * 5.0f);
     const float t = 1.0f - (1.0f - app.page_t) * (1.0f - app.page_t);
     const float top = px(104), bottom = px(64);
-    const bool side_info = app.screen == Screen::Home && (app.page == kGraphics || app.page == kMods);
+    const bool side_info = app.screen == Screen::Home && (app.page == kGraphics || app.page == kPatch || app.page == kMods);
     const float cw = side_info ? std::clamp(W - px(72) - px(470), px(480), px(700)) : std::min(px(860), W - px(144));
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, t);
     ImGui::SetCursorScreenPos(o + ImVec2(0, top + px(14) * (1.0f - t)));
@@ -1465,6 +1522,7 @@ void draw_frame(App& app)
         case Screen::Home:
             switch (app.page) {
             case kGraphics: draw_graphics(app, cw); break;
+            case kPatch: draw_patch(app, cw); break;
             case kMods: draw_mods(app, cw); break;
             case kFiles: draw_files(app, cw); break;
             case kHelp: draw_help(app, cw); break;
@@ -1480,6 +1538,10 @@ void draw_frame(App& app)
             if (app.page == kGraphics)
                 info_panel(ImVec2(x, o.y + top + px(110)), w, "Graphics",
                            "Changes save right away and apply the next time you press PLAY.");
+            else if (app.page == kPatch)
+                info_panel(ImVec2(x, o.y + top + px(110)), w, "Game patch",
+                           "Changes to the game itself. They save right away and apply the next time you press PLAY. "
+                           "Season, Be a GM and Be a Pro saves made with 32 teams on need it on to load.");
             else
                 info_panel(ImVec2(x, o.y + top + px(110)), w, "Mods",
                            "Your own saved rosters and in-game edits to each roster are kept when you switch.");
@@ -1491,7 +1553,7 @@ void draw_frame(App& app)
     const ImVec2 hr(o.x + W - px(44), o.y + H - px(32));
     if (app.screen == Screen::Home) {
         if (app.page == kPlay) hints(hr, { { "A", "Select" }, { "LB", "" }, { "RB", "Pages" }, { "START", "Play" } });
-        else if (app.page == kGraphics)
+        else if (app.page == kGraphics || app.page == kPatch)
             hints(hr, { { "A", "Select" }, { "LR", "Change" }, { "B", "Back" }, { "LB", "" }, { "RB", "Pages" } });
         else if (app.page == kMods && !app.grabbed.empty()) hints(hr, { { "UD", "Move" }, { "A", "Done" } });
         else if (app.page == kMods)

@@ -192,6 +192,12 @@ add_executable(${PROJECT_NAME}
     nhl_usermusic.cpp  # NHL: user music library + decode (cellSearch / cellMusicDecode2, #316)
     nhl_config.cpp  # NHL: nhl_settings.ini + built-in run defaults (#221)
     nhl_vp6_bridge.cpp  # NHL: host-decode (ffmpeg) bridge for the VP6 movies
+    nhl_roster.cpp  # NHL: more jersey slots, roster resize on load/save (#328)
+    ../launcher/third_party/miniz/miniz.c  # zlib for nhl_roster.cpp (#328)
+    nhl_t32.cpp     # NHL: 32 teams (Puck Peak's patch): boot words + fitted league files (#329)
+    nhl_t32_funcs.cpp  # NHL: the 32-team copies of the functions it changes (generated, #329)
+    nhl_t32_roster.cpp # NHL: the season switch: rosters made 32-team for a season as they load (#330)
+    nhl_groups.cpp     # NHL: Season groups (conferences / divisions) for pack leagues (#335)
     nhl_edge.c      # NHL: Edge Geometry job recon (#268)
     nhl_edge_native.c  # NHL: native Edge decompress + skin + compress (#292)
     nhl_eal3.c      # NHL: EALayer3 decoder job recon + corpus capture (#304)
@@ -288,9 +294,15 @@ endif()
 
 if(MSVC)
     set_source_files_properties(nhl_edge_native.c nhl_eal3_native.c PROPERTIES COMPILE_OPTIONS "-O2;/arch:AVX2;/GS-")   # #292 / #305: AVX2 is the minimum CPU
+    set_source_files_properties(../launcher/third_party/miniz/miniz.c PROPERTIES COMPILE_OPTIONS "-w")
 else()
     set_source_files_properties(nhl_edge_native.c nhl_eal3_native.c PROPERTIES COMPILE_OPTIONS "-O2;-march=x86-64-v3;-fno-stack-protector")
 endif()
+# #328: miniz for the roster resize, scoped to these two files (a target-wide include dir
+# would rebuild every lifted TU). No zlib-compatible names: they are macros.
+set_source_files_properties(nhl_roster.cpp ../launcher/third_party/miniz/miniz.c PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../launcher/third_party/miniz"
+    COMPILE_DEFINITIONS "MINIZ_NO_ZLIB_COMPATIBLE_NAMES;MINIZ_NO_ARCHIVE_APIS;MINIZ_NO_TIME")
 
 # app.rc carries the icon, the version block and the manifest, and needs a
 # resource compiler. Listing it as a source on a host that has none is not a
@@ -420,10 +432,10 @@ if(MSVC)
     if(NHL_PPU_V3)
         list(APPEND _recomp_opts "/clang:-march=x86-64-v3")
     endif()
-    set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
+    set_source_files_properties(${RECOMP_SOURCES} nhl_t32_funcs.cpp PROPERTIES   # #329: lifted code too
         COMPILE_OPTIONS "${_recomp_opts}")
 else()
-    set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
+    set_source_files_properties(${RECOMP_SOURCES} nhl_t32_funcs.cpp PROPERTIES
         COMPILE_OPTIONS "-w;-ffp-contract=off")
 endif()
 

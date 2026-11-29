@@ -1,0 +1,854 @@
+Version: 1.2
+
+PPU-d4bbaf00a080a924e862c1b3f7705380a3499edb:
+  # update 1.01: the same patch at 1.01's addresses (the comments name 1.00's)
+  NHL Legacy 32 teams and the year 2026:
+    Games:
+      NHL Legacy:
+        BLUS31540: [ 01.01 ]
+    Author: PuckPeak NHL Legacy Rosters
+    Patch Version: 0.29
+    Notes: Seattle and Vegas in Season and Be a GM (32 NHL and 32 AHL teams, 84 games, the All-Star game, the draft of 32, the real salary cap) and the year 2026. Only with a roster made for it by the NHL Legacy Roster Updater (it opens no other roster). Season and Be a GM saves made with it need it.
+    Patch:
+      - [ be32, 0x0040e3cc, 0x38c3000b ]   # was 0x60660000: GetCurrentSeasonYearRangeForLeague (entry 0x7c of 0x1cd7e88) prints "%d-%d": the league year + 11 (and + 12)
+      - [ be32, 0x002e3ff0, 0x306307ea ]   # was 0x306307df: GetSeasonYear (entry 0x50 of 0x1cd40b8): 2015 + the season's month count -> 2026 + it
+      - [ be32, 0x001632bc, 0x3b23000b ]   # was 0x60790000: age (0x1631e4) of a birth year at a date: the birth year + 11 (addi r25,r3,11; was ori r25,r3,0), as the league year counts it
+      - [ be32, 0x00373614, 0x3863fff5 ]   # was 0x78630020: age as a fraction (0x372008, the player pages and the teams' average age): today's year - the birth year - 11 (addi r3,r3,-11; was clrldi r3,r3,32 on a difference that is never negative)
+      - [ be32, 0x0033b940, 0x38800010 ]   # was 0x38800008: the job list of a new Season / Be a GM / Be a Pro (0x33a470) has room for 8; in a year other than 2015 the new season's roster job (0x29bcc4 -> 0x22d1b8) is the 9th, written past the list: room for 16
+      - [ be32, 0x00404574, 0x3ae3000b ]   # was 0x60770000: GetSalaryCapYearStrings (entry 0xc8 of 0x1cd7c30) prints each contract season as "%d-%d" and "%s-%s" (Be a GM's Contract Status "15-16"): the league year + 11 (addi r23,r3,11; was ori r23,r3,0)
+      - [ be32, 0x004091a4, 0x3063000c ]   # was 0x30630001: GetTeamMatchIDByDate (entry 0xc of 0x1cd7e88, the Calendar screen's Home / Away marks): no game in a year after the league year + 1; the screen's year is 11 later, so the league year + 12 (addic r3,r3,12; was addic r3,r3,1)
+      - [ be32, 0x004091b0, 0x3063ffff ]   # was 0x809c0000: GetTeamMatchIDByDate: every day up to the league year + 11 counts (addic r3,r3,-1 on the + 12; was the second call for the league year, lwz r4,0(r28))
+      - [ be32, 0x004091b4, 0x48000014 ]   # was 0x63830000: GetTeamMatchIDByDate: on to its compare at 0x407978 (b +0x14; was ori r3,r28,0)
+      - [ calloc, 0x00733704, 5 ]   # the game's 0x609d0000 goes to our code
+      - [ be32, 0x00733704, 0x3804f826 ]   # addi r0,r4,-2010
+      - [ be32, 0x00733704, 0x28000010 ]   # cmplwi r0,16      a year of 2010-2025?
+      - [ be32, 0x00733704, 0x3ba4000b ]   # addi r29,r4,11    r29 = the year 11 later
+      - [ be32, 0x00733704, 0x41800008 ]   # blt +8            yes: keep that
+      - [ be32, 0x00733704, 0x609d0000 ]   # ori r29,r4,0      no: the game's own instruction, r29 = the year
+      - [ be32, 0x00286de8, 0x60000000 ]   # was 0x93030080: season set-up: a stack table of 30 written and never read; 30/31 would hit the next one
+      - [ be32, 0x0031cdd8, 0x38603e6c ]   # was 0x38603e4c: GmLogic: 0x20 bytes more for 32 flags at the end
+      - [ be32, 0x0031cd74, 0x38600020 ]   # was 0x3860001e: GmLogic constructor: clear 32 flags
+      - [ be32, 0x0031cd80, 0x9be43e4c ]   # was 0x9be43dc9: GmLogic constructor: the flags at the new end
+      - [ be32, 0x00320734, 0x98833e4c ]   # was 0x98833dc9: GmLogic: set a team's flag
+      - [ be32, 0x00320744, 0x88633e4c ]   # was 0x88633dc9: GmLogic: read a team's flag
+      - [ be32, 0x0032074c, 0x38a00020 ]   # was 0x38a0001e: GmLogic: clear 32 flags
+      - [ be32, 0x00320758, 0x98833e4c ]   # was 0x98833dc9: GmLogic: clear, the flags at the new end
+      - [ be32, 0x003c740c, 0x386029a4 ]   # was 0x3860270c: SalaryCapManager: 32 records, the flags and the word after them
+      - [ be32, 0x003c7450, 0x2c1c0020 ]   # was 0x2c1c001e: SalaryCapManager: build 32 records
+      - [ be32, 0x003c7458, 0x38600020 ]   # was 0x3860001e: SalaryCapManager constructor: clear 32 flags
+      - [ be32, 0x003c73b4, 0x38a00020 ]   # was 0x38a0001e: SalaryCapManager: clear 32 flags
+      - [ be32, 0x003a9420, 0x98a42980 ]   # was 0x98a426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003a9480, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003a9504, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003a9f64, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003aa0d8, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003abeb8, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003ac41c, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c73c0, 0x98832980 ]   # was 0x988326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c7468, 0x9bc42980 ]   # was 0x9bc426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c7d90, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c7fc4, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c809c, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c821c, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c83d0, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c849c, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c8648, 0x88642980 ]   # was 0x886426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c871c, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c87a8, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c8870, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c8e70, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c8ef4, 0x88642980 ]   # was 0x886426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c8f80, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c9008, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c91dc, 0x88642980 ]   # was 0x886426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c928c, 0x88642980 ]   # was 0x886426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c934c, 0x88642980 ]   # was 0x886426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c9ab4, 0x88642980 ]   # was 0x886426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003cad9c, 0x88642980 ]   # was 0x886426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003caf70, 0x88642980 ]   # was 0x886426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003cb0bc, 0x88642980 ]   # was 0x886426e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003cb1b8, 0x88632980 ]   # was 0x886326e8: SalaryCapManager: a team's flag at the new place
+      - [ be32, 0x003c7460, 0x93df29a0 ]   # was 0x93df2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c7a74, 0x93df29a0 ]   # was 0x93df2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c7ab4, 0x807f29a0 ]   # was 0x807f2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c7ad4, 0x807f29a0 ]   # was 0x807f2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c7b54, 0x807d29a0 ]   # was 0x807d2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c7bac, 0x807d29a0 ]   # was 0x807d2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c7d1c, 0x809a29a0 ]   # was 0x809a2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c7da8, 0x809a29a0 ]   # was 0x809a2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c7fac, 0x807f29a0 ]   # was 0x807f2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c8024, 0x807f29a0 ]   # was 0x807f2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c83b8, 0x807e29a0 ]   # was 0x807e2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003c8408, 0x807e29a0 ]   # was 0x807e2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003cb1a0, 0x807e29a0 ]   # was 0x807e2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x003cb1ec, 0x807e29a0 ]   # was 0x807e2708: SalaryCapManager: the word after the flags at the new place
+      - [ be32, 0x0028150c, 0x38605904 ]   # was 0x38605784: LeagueManager: 0x180 bytes more (its own League grows)
+      - [ be32, 0x0028902c, 0x38605884 ]   # was 0x38605704: a League: 0x180 bytes more for lists A, B and C of 32 at the end
+      - [ be32, 0x0028aaa8, 0x38605884 ]   # was 0x38605704: a League: 0x180 bytes more (second place it is made)
+      - [ be32, 0x00271d70, 0x307d5704 ]   # was 0x307d0208: League constructor: clear list A at its new place
+      - [ be32, 0x00271d7c, 0x38a00080 ]   # was 0x38a00078: League constructor: list A holds 32
+      - [ be32, 0x00271d84, 0x307d5784 ]   # was 0x307d0284: League constructor: clear list B at its new place
+      - [ be32, 0x00271d8c, 0x38a00080 ]   # was 0x38a00078: League constructor: list B holds 32
+      - [ be32, 0x00271d94, 0x307d5804 ]   # was 0x307d0304: League constructor: clear list C at its new place
+      - [ be32, 0x00271d9c, 0x38a00080 ]   # was 0x38a00078: League constructor: list C holds 32
+      - [ be32, 0x002720b4, 0x80635804 ]   # was 0x80630304: list C (a farm club's roster info) at its new place
+      - [ be32, 0x0027d560, 0x935c5804 ]   # was 0x935c0304: list C: fill it at its new place
+      - [ be32, 0x0027df74, 0x327a5804 ]   # was 0x327a0304: list C at its new place (Season set-up)
+      - [ be32, 0x0028031c, 0x30745804 ]   # was 0x30740304: list C at its new place
+      - [ be32, 0x0027d568, 0x2c190020 ]   # was 0x2c19001e: list C: 32 farm clubs
+      - [ be32, 0x00272b68, 0x33bf5704 ]   # was 0x33bf0208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027aeb8, 0x80a35704 ]   # was 0x80a30208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027af34, 0x80c35704 ]   # was 0x80c30208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027af54, 0x807d5704 ]   # was 0x807d0208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027b3e0, 0x80855704 ]   # was 0x80850208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027c9b4, 0x90835704 ]   # was 0x90830208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027c9c4, 0x331d5704 ]   # was 0x331d0208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027cac4, 0x90835704 ]   # was 0x90830208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027cad8, 0x90835704 ]   # was 0x90830208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027cc98, 0x32575704 ]   # was 0x32570208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027da20, 0x80c35704 ]   # was 0x80c30208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027dbf0, 0x80645704 ]   # was 0x80640208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027e074, 0x83c35704 ]   # was 0x83c30208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027e290, 0x83e35704 ]   # was 0x83e30208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027e40c, 0x83c35704 ]   # was 0x83c30208: list A (a team's farm key) at its new place
+      - [ be32, 0x00280184, 0x80845704 ]   # was 0x80840208: list A (a team's farm key) at its new place
+      - [ be32, 0x002803c0, 0x81c35704 ]   # was 0x81c30208: list A (a team's farm key) at its new place
+      - [ be32, 0x00286718, 0x81635704 ]   # was 0x81630208: list A (a team's farm key) at its new place
+      - [ be32, 0x00288010, 0x325b5704 ]   # was 0x325b0208: list A (a team's farm key) at its new place
+      - [ be32, 0x0027cc10, 0x33175784 ]   # was 0x33170284: list B (the competition's teams) at its new place
+      - [ be32, 0x0027cf7c, 0x80635784 ]   # was 0x80630284: list B (the competition's teams) at its new place
+      - [ be32, 0x0027d738, 0x33b75784 ]   # was 0x33b70284: list B (the competition's teams) at its new place
+      - [ be32, 0x00272b98, 0x2c1b0020 ]   # was 0x2c1b001e: list A for 32 teams
+      - [ be32, 0x0027af7c, 0x2c1c0020 ]   # was 0x2c1c001e: list A, look through 32 teams
+      - [ be32, 0x0027b3d0, 0x38600020 ]   # was 0x3860001e: list A, count over 32 teams
+      - [ be32, 0x0027c958, 0x2c1c0020 ]   # was 0x2c1c001e: the NHL competition, 32 places
+      - [ be32, 0x0027c9b0, 0x2c180020 ]   # was 0x2c18001e: list A for 32 teams
+      - [ be32, 0x0027ca50, 0x2c170020 ]   # was 0x2c17001e: list A for 32 teams
+      - [ be32, 0x0027cc4c, 0x2c1a0020 ]   # was 0x2c1a001e: list B for 32 teams
+      - [ be32, 0x0027cf98, 0x2c1b0020 ]   # was 0x2c1b001e: list B, find among 32
+      - [ be32, 0x0027d784, 0x2c1e0020 ]   # was 0x2c1e001e: list B for 32 teams
+      - [ be32, 0x00288040, 0x2c1a0020 ]   # was 0x2c1a001e: list A for 32 teams
+      - [ be32, 0x0027cc30, 0x28040020 ]   # was 0x2804001e: list B, slots 30 and 31 are NHL teams too (the switch is for numbers above the NHL)
+      - [ be32, 0x0027d76c, 0x28040020 ]   # was 0x2804001e: list B, slots 30 and 31 are NHL teams too (the switch is for numbers above the NHL)
+      - [ be32, 0x00163a64, 0x2c840020 ]   # was 0x2c84001e: is NHL team - keys 0-31
+      - [ be32, 0x0027e65c, 0x3bc00020 ]   # was 0x3bc0001e: the farm league's first key is 32
+      - [ be32, 0x0027dbf4, 0x3063ffe0 ]   # was 0x3063ffe2: farm key to farm place
+      - [ be32, 0x0027df78, 0x328effe0 ]   # was 0x328effe2: farm key to farm place
+      - [ be32, 0x0027e298, 0x309fffe0 ]   # was 0x309fffe2: farm key to farm place
+      - [ be32, 0x0027e414, 0x307dffe0 ]   # was 0x307dffe2: farm key to farm place
+      - [ be32, 0x002803c4, 0x306effe0 ]   # was 0x306effe2: farm key to farm place
+      - [ be32, 0x00286720, 0x308bffe0 ]   # was 0x308bffe2: farm key to farm place
+      - [ be32, 0x00272084, 0x30bf0020 ]   # was 0x30bf001e: farm place to farm key
+      - [ be32, 0x002809e0, 0x309f0020 ]   # was 0x309f001e: farm place to farm key
+      - [ be32, 0x00280bd4, 0x2c1f0020 ]   # was 0x2c1f001e: the Season's 32 farm teams
+      - [ be32, 0x00280964, 0x2c160020 ]   # was 0x2c16001e: season set-up, the 32 NHL teams' farm teams
+      - [ be32, 0x00280e88, 0x2c1d0020 ]   # was 0x2c1d001e: season set-up, the 32 NHL teams' records
+      - [ be32, 0x00289ae8, 0x3a800020 ]   # was 0x3a80001e: season set-up, 32 NHL team records
+      - [ be32, 0x00289b0c, 0x38602584 ]   # was 0x3860232c: season set-up, room for 32 records of 300 bytes
+      - [ be32, 0x00289b54, 0x2c1e0020 ]   # was 0x2c1e001e: season set-up, build 32 records
+      - [ be32, 0x00289b74, 0x38a00020 ]   # was 0x38a0001e: season set-up, 32 records
+      - [ be32, 0x00289e08, 0x38a00020 ]   # was 0x38a0001e: season set-up, 32 records
+      - [ be32, 0x00289e98, 0x38a00020 ]   # was 0x38a0001e: season set-up, 32 records
+      - [ be32, 0x00230b94, 0x2c1b003f ]   # was 0x2c1b003d: farm list: numbers 32-63
+      - [ be32, 0x00230d84, 0x2c1c003f ]   # was 0x2c1c003d: farm places 0-31
+      - [ be32, 0x00230bf0, 0x38800007 ]   # was 0x38800008: farm division Central: 7 clubs
+      - [ be32, 0x00230c4c, 0x3880000a ]   # was 0x38800007: farm division Pacific: 10 clubs
+      - [ be32, 0x00230cc4, 0x38800007 ]   # was 0x38800008: farm division Atlantic: 7 clubs
+      - [ be32, 0x00230d1c, 0x38800008 ]   # was 0x38800007: farm division North: 8 clubs
+      - [ calloc, 0x00230b80, 4 ]   # the game's 0x63640000 goes to our code
+      - [ be32, 0x00230b80, 0x63640000 ]   # ori r4,r27,0       the game's own instruction: slot = number
+      - [ be32, 0x00230b80, 0x2c1b003d ]   # cmpwi r27,61
+      - [ be32, 0x00230b80, 0x40810008 ]   # ble +8            32-61: that is the slot
+      - [ be32, 0x00230b80, 0x389b00ac ]   # addi r4,r27,172   62 / 63: Coachella Valley 234 / Henderson 235
+      - [ calloc, 0x00230d6c, 4 ]   # the game's 0x63840000 goes to our code
+      - [ be32, 0x00230d6c, 0x63840000 ]   # ori r4,r28,0       the game's own instruction: slot = number
+      - [ be32, 0x00230d6c, 0x2c1c003d ]   # cmpwi r28,61
+      - [ be32, 0x00230d6c, 0x40810008 ]   # ble +8            32-61: that is the slot
+      - [ be32, 0x00230d6c, 0x389c00ac ]   # addi r4,r28,172   62 / 63: Coachella Valley 234 / Henderson 235
+      - [ calloc, 0x00230c00, 16 ]   # the game's 0x38600021 goes to our code
+      - [ be32, 0x00230c00, 0x80810098 ]   # lwz r4,0x98(r1)   the division's own list
+      - [ be32, 0x00230c00, 0x38600034 ]   # li r3,52
+      - [ be32, 0x00230c00, 0x90640000 ]   # stw r3,0(r4)
+      - [ be32, 0x00230c00, 0x38600026 ]   # li r3,38
+      - [ be32, 0x00230c00, 0x90640004 ]   # stw r3,4(r4)
+      - [ be32, 0x00230c00, 0x38600029 ]   # li r3,41
+      - [ be32, 0x00230c00, 0x90640008 ]   # stw r3,8(r4)
+      - [ be32, 0x00230c00, 0x3860002c ]   # li r3,44
+      - [ be32, 0x00230c00, 0x9064000c ]   # stw r3,12(r4)
+      - [ be32, 0x00230c00, 0x3860002d ]   # li r3,45
+      - [ be32, 0x00230c00, 0x90640010 ]   # stw r3,16(r4)
+      - [ be32, 0x00230c00, 0x38600032 ]   # li r3,50
+      - [ be32, 0x00230c00, 0x90640014 ]   # stw r3,20(r4)
+      - [ be32, 0x00230c00, 0x3860003a ]   # li r3,58
+      - [ be32, 0x00230c00, 0x90640018 ]   # stw r3,24(r4)
+      - [ be32, 0x00230c00, 0x38600021 ]   # the game's own instruction
+      - [ calloc, 0x00230c5c, 22 ]   # the game's 0x38c00008 goes to our code
+      - [ be32, 0x00230c5c, 0x808100b4 ]   # lwz r4,0xb4(r1)   the division's own list
+      - [ be32, 0x00230c5c, 0x3860003c ]   # li r3,60
+      - [ be32, 0x00230c5c, 0x90640000 ]   # stw r3,0(r4)
+      - [ be32, 0x00230c5c, 0x38600021 ]   # li r3,33
+      - [ be32, 0x00230c5c, 0x90640004 ]   # stw r3,4(r4)
+      - [ be32, 0x00230c5c, 0x38600038 ]   # li r3,56
+      - [ be32, 0x00230c5c, 0x90640008 ]   # stw r3,8(r4)
+      - [ be32, 0x00230c5c, 0x386000ea ]   # li r3,234
+      - [ be32, 0x00230c5c, 0x9064000c ]   # stw r3,12(r4)
+      - [ be32, 0x00230c5c, 0x38600025 ]   # li r3,37
+      - [ be32, 0x00230c5c, 0x90640010 ]   # stw r3,16(r4)
+      - [ be32, 0x00230c5c, 0x386000eb ]   # li r3,235
+      - [ be32, 0x00230c5c, 0x90640014 ]   # stw r3,20(r4)
+      - [ be32, 0x00230c5c, 0x3860002e ]   # li r3,46
+      - [ be32, 0x00230c5c, 0x90640018 ]   # stw r3,24(r4)
+      - [ be32, 0x00230c5c, 0x38600035 ]   # li r3,53
+      - [ be32, 0x00230c5c, 0x9064001c ]   # stw r3,28(r4)
+      - [ be32, 0x00230c5c, 0x38600036 ]   # li r3,54
+      - [ be32, 0x00230c5c, 0x90640020 ]   # stw r3,32(r4)
+      - [ be32, 0x00230c5c, 0x38600037 ]   # li r3,55
+      - [ be32, 0x00230c5c, 0x90640024 ]   # stw r3,36(r4)
+      - [ be32, 0x00230c5c, 0x38c00008 ]   # the game's own instruction
+      - [ calloc, 0x00230cd4, 16 ]   # the game's 0x38600020 goes to our code
+      - [ be32, 0x00230cd4, 0x80810098 ]   # lwz r4,0x98(r1)   the division's own list
+      - [ be32, 0x00230cd4, 0x38600024 ]   # li r3,36
+      - [ be32, 0x00230cd4, 0x90640000 ]   # stw r3,0(r4)
+      - [ be32, 0x00230cd4, 0x38600027 ]   # li r3,39
+      - [ be32, 0x00230cd4, 0x90640004 ]   # stw r3,4(r4)
+      - [ be32, 0x00230cd4, 0x38600028 ]   # li r3,40
+      - [ be32, 0x00230cd4, 0x90640008 ]   # stw r3,8(r4)
+      - [ be32, 0x00230cd4, 0x3860002b ]   # li r3,43
+      - [ be32, 0x00230cd4, 0x9064000c ]   # stw r3,12(r4)
+      - [ be32, 0x00230cd4, 0x38600030 ]   # li r3,48
+      - [ be32, 0x00230cd4, 0x90640010 ]   # stw r3,16(r4)
+      - [ be32, 0x00230cd4, 0x3860002f ]   # li r3,47
+      - [ be32, 0x00230cd4, 0x90640014 ]   # stw r3,20(r4)
+      - [ be32, 0x00230cd4, 0x3860003d ]   # li r3,61
+      - [ be32, 0x00230cd4, 0x90640018 ]   # stw r3,24(r4)
+      - [ be32, 0x00230cd4, 0x38600020 ]   # the game's own instruction
+      - [ calloc, 0x00230d2c, 18 ]   # the game's 0x38c00009 goes to our code
+      - [ be32, 0x00230d2c, 0x808100b4 ]   # lwz r4,0xb4(r1)   the division's own list
+      - [ be32, 0x00230d2c, 0x38600022 ]   # li r3,34
+      - [ be32, 0x00230d2c, 0x90640000 ]   # stw r3,0(r4)
+      - [ be32, 0x00230d2c, 0x3860002a ]   # li r3,42
+      - [ be32, 0x00230d2c, 0x90640004 ]   # stw r3,4(r4)
+      - [ be32, 0x00230d2c, 0x38600023 ]   # li r3,35
+      - [ be32, 0x00230d2c, 0x90640008 ]   # stw r3,8(r4)
+      - [ be32, 0x00230d2c, 0x38600033 ]   # li r3,51
+      - [ be32, 0x00230d2c, 0x9064000c ]   # stw r3,12(r4)
+      - [ be32, 0x00230d2c, 0x38600031 ]   # li r3,49
+      - [ be32, 0x00230d2c, 0x90640010 ]   # stw r3,16(r4)
+      - [ be32, 0x00230d2c, 0x38600039 ]   # li r3,57
+      - [ be32, 0x00230d2c, 0x90640014 ]   # stw r3,20(r4)
+      - [ be32, 0x00230d2c, 0x3860003b ]   # li r3,59
+      - [ be32, 0x00230d2c, 0x90640018 ]   # stw r3,24(r4)
+      - [ be32, 0x00230d2c, 0x38600020 ]   # li r3,32
+      - [ be32, 0x00230d2c, 0x9064001c ]   # stw r3,28(r4)
+      - [ be32, 0x00230d2c, 0x38c00009 ]   # the game's own instruction
+      - [ be32, 0x00128824, 0x2c050040 ]   # was 0x2c05003c: team cache: league keys 0-63
+      - [ be32, 0x0027aef0, 0x2c9e0040 ]   # was 0x2c9e003c: a club's farm team: league keys below 64
+      - [ be32, 0x0021dc7c, 0x2c1f0040 ]   # was 0x2c1f003c: kind of game: a key of 64 or more is the All-Star game
+      - [ be32, 0x00221c48, 0x2c030040 ]   # was 0x2c03003c: season rows of league keys below 64
+      - [ be32, 0x00221cb4, 0x2c050040 ]   # was 0x2c05003c: season rows of league keys below 64
+      - [ be32, 0x0023d100, 0x2c1d0040 ]   # was 0x2c1d003c: slot to key: look through keys 0-63
+      - [ be32, 0x00462294, 0x38600040 ]   # was 0x3860003c: kind of team: farm keys below 64
+      - [ be32, 0x00ecb9c0, 0x2c030040 ]   # was 0x2c03003c: league keys 0-63
+      - [ be32, 0x00ecbad0, 0x2c030040 ]   # was 0x2c03003c: league keys 0-63
+      - [ be32, 0x00ecbe08, 0x2c030040 ]   # was 0x2c03003c: league keys 0-63
+      - [ be32, 0x00ecc250, 0x2c030040 ]   # was 0x2c03003c: league keys 0-63
+      - [ be32, 0x00f41a54, 0x2c030040 ]   # was 0x2c03003c: league keys 0-63
+      - [ be32, 0x0027ca94, 0x38800034 ]   # was 0x38800032: the fixed farm team Chicago Wolves: key 52 (its slot)
+      - [ calloc, 0x0027c9a8, 3 ]   # the game's 0x3084fffe goes to our code
+      - [ be32, 0x0027c9a8, 0x2c040000 ]   # cmpwi r4,0        the club's farm slot (= its key now)
+      - [ be32, 0x0027c9a8, 0x40800008 ]   # bge +8            named: keep it
+      - [ be32, 0x0027c9a8, 0x3898001f ]   # addi r4,r24,31    none (Seattle, Vegas): its key + 32 (r24 is one on)
+      - [ calloc, 0x0027ca48, 3 ]   # the game's 0x3084fffe goes to our code
+      - [ be32, 0x0027ca48, 0x2c040000 ]   # cmpwi r4,0        the club's farm slot (= its key now)
+      - [ be32, 0x0027ca48, 0x40800008 ]   # bge +8            named: keep it
+      - [ be32, 0x0027ca48, 0x3897001f ]   # addi r4,r23,31    none (Seattle, Vegas): its key + 32 (r23 is one on)
+      - [ calloc, 0x0027e088, 6 ]   # the game's 0x30c6fffe goes to our code
+      - [ be32, 0x0027e088, 0x2c060020 ]   # cmpwi r6,32       the team's slot
+      - [ be32, 0x0027e088, 0x40800008 ]   # bge +8
+      - [ be32, 0x0027e088, 0x30c6fffe ]   # addic r6,r6,-2    below 32: as the game did
+      - [ be32, 0x0027e088, 0x2c06003f ]   # cmpwi r6,63
+      - [ be32, 0x0027e088, 0x40810008 ]   # ble +8            a farm slot 32-61 is its key
+      - [ be32, 0x0027e088, 0x38c6ff54 ]   # addi r6,r6,-172   234 / 235: keys 62 / 63
+      - [ be32, 0x00230ea8, 0x2c19001f ]   # was 0x2c19001d: the NHL list: slots 0-31
+      - [ be32, 0x00230eb0, 0x3860001e ]   # was 0x38600016: Pacific: Seattle (30) in Utah's (22) place
+      - [ calloc, 0x00230ef0, 3 ]   # the game's 0x38800007 goes to our code
+      - [ be32, 0x00230ef0, 0x3880001f ]   # li r4,31          Vegas
+      - [ be32, 0x00230ef0, 0x9081008c ]   # stw r4,0x8c(r1)   the Pacific's 8th team
+      - [ be32, 0x00230ef0, 0x38800008 ]   # li r4,8           8 teams
+      - [ calloc, 0x00230f40, 3 ]   # the game's 0x38800007 goes to our code
+      - [ be32, 0x00230f40, 0x38800016 ]   # li r4,22          Utah
+      - [ be32, 0x00230f40, 0x9081008c ]   # stw r4,0x8c(r1)   the Central's 8th team
+      - [ be32, 0x00230f40, 0x38800008 ]   # li r4,8           8 teams
+      - [ be32, 0x000dca44, 0x6063fad4 ]   # was 0x6063fa54: the simulator: 0x80 bytes more, list B of 32 at the end
+      - [ be32, 0x000dc8ec, 0x38a00080 ]   # was 0x38a00078: simulator constructor: clear list B of 32
+      - [ be32, 0x000dc9b8, 0x38a00080 ]   # was 0x38a00078: simulator constructor: clear list A of 32
+      - [ be32, 0x000df438, 0x38a00080 ]   # was 0x38a00078: a day's run: clear list A of 32
+      - [ be32, 0x000df54c, 0x38a00080 ]   # was 0x38a00078: a day's run: clear its stack table of 32 teams
+      - [ be32, 0x000dcd84, 0x9bc30280 ]   # was 0x9bc30258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000dcddc, 0x88c50280 ]   # was 0x88c50258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000dcde0, 0x88840280 ]   # was 0x88840258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000dcde4, 0x98850280 ]   # was 0x98850258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000dcdf4, 0x98c30280 ]   # was 0x98c30258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000dce88, 0x99030280 ]   # was 0x99030258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000dcf58, 0x9bc50280 ]   # was 0x9bc50258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000e07f8, 0x88c40280 ]   # was 0x88c40258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000e0800, 0x98c40280 ]   # was 0x98c40258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000e0820, 0x88c60280 ]   # was 0x88c60258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000e0d04, 0x9ae30280 ]   # was 0x9ae30258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000e0e10, 0x8b630280 ]   # was 0x8b630258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000e0e2c, 0x9ae30280 ]   # was 0x9ae30258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000e0fc8, 0x9ae30280 ]   # was 0x9ae30258: simulator: a team's byte, now 0x280
+      - [ be32, 0x000dcb00, 0xb08302a2 ]   # was 0xb0830276: simulator: a half-word after the bytes, now 0x2a2
+      - [ be32, 0x000dcefc, 0xb0a302a2 ]   # was 0xb0a30276: simulator: a half-word after the bytes, now 0x2a2
+      - [ be32, 0x000e0d38, 0xa08502a2 ]   # was 0xa0850276: simulator: a half-word after the bytes, now 0x2a2
+      - [ be32, 0x000e0d4c, 0xb06502a2 ]   # was 0xb0650276: simulator: a half-word after the bytes, now 0x2a2
+      - [ be32, 0x000e0d54, 0xa08302a2 ]   # was 0xa0830276: simulator: a half-word after the bytes, now 0x2a2
+      - [ be32, 0x000dcb08, 0x908302a4 ]   # was 0x90830278: simulator: a word after the bytes, now 0x2a4
+      - [ be32, 0x000dcef8, 0x80a302a4 ]   # was 0x80a30278: simulator: a word after the bytes, now 0x2a4
+      - [ be32, 0x000e0d58, 0x80a302a4 ]   # was 0x80a30278: simulator: a word after the bytes, now 0x2a4
+      - [ be32, 0x000dcb10, 0x90a302a8 ]   # was 0x90a3027c: simulator: the player's team, now 0x2a8
+      - [ be32, 0x000ddfc0, 0x93a302a8 ]   # was 0x93a3027c: simulator: the player's team, now 0x2a8
+      - [ be32, 0x000ddfe0, 0x906402a8 ]   # was 0x9064027c: simulator: the player's team, now 0x2a8
+      - [ be32, 0x000de058, 0x908302a8 ]   # was 0x9083027c: simulator: the player's team, now 0x2a8
+      - [ be32, 0x000dec10, 0x808302a8 ]   # was 0x8083027c: simulator: the player's team, now 0x2a8
+      - [ be32, 0x000e03a4, 0x838302a8 ]   # was 0x8383027c: simulator: the player's team, now 0x2a8
+      - [ be32, 0x000dd0d0, 0x98a602ac ]   # was 0x98a60280: simulator: a flag after the bytes, now 0x2ac
+      - [ be32, 0x000e0cd0, 0x886402ac ]   # was 0x88640280: simulator: a flag after the bytes, now 0x2ac
+      - [ be32, 0x000e0ce0, 0x9ae402ac ]   # was 0x9ae40280: simulator: a flag after the bytes, now 0x2ac
+      - [ be32, 0x000e0f98, 0x886402ac ]   # was 0x88640280: simulator: a flag after the bytes, now 0x2ac
+      - [ be32, 0x000e0fa4, 0x9ae402ac ]   # was 0x9ae40280: simulator: a flag after the bytes, now 0x2ac
+      - [ be32, 0x000dcf04, 0x988302ad ]   # was 0x98830281: simulator: a flag after the bytes, now 0x2ad
+      - [ be32, 0x000dff44, 0x988602ad ]   # was 0x98860281: simulator: a flag after the bytes, now 0x2ad
+      - [ be32, 0x000e0d78, 0x988302ad ]   # was 0x98830281: simulator: a flag after the bytes, now 0x2ad
+      - [ be32, 0x000e0d88, 0x888402ad ]   # was 0x88840281: simulator: a flag after the bytes, now 0x2ad
+      - [ be32, 0x000e0ef0, 0x88c602ad ]   # was 0x88c60281: simulator: a flag after the bytes, now 0x2ad
+      - [ be32, 0x000d0230, 0x988302ae ]   # was 0x98830282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000d0544, 0x986402ae ]   # was 0x98640282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000d07d4, 0x986402ae ]   # was 0x98640282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000d2738, 0x306302ae ]   # was 0x30630282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000d27cc, 0x98a302ae ]   # was 0x98a30282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000d27f8, 0x886302ae ]   # was 0x88630282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000dd02c, 0x306302ae ]   # was 0x30630282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000deba0, 0x986402ae ]   # was 0x98640282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000e0b18, 0x88a602ae ]   # was 0x88a60282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000e0b2c, 0x98a602ae ]   # was 0x98a60282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000e0b3c, 0x98a602ae ]   # was 0x98a60282: simulator: the table by player, now 0x2ae
+      - [ be32, 0x000d2734, 0x60a5ffd3 ]   # was 0x60a5ffff: simulator: the table's length, now 0xffd3
+      - [ be32, 0x000dd028, 0x60a5ffd3 ]   # was 0x60a5ffff: simulator: the table's length, now 0xffd3
+      - [ be32, 0x000e0b08, 0x6084ffd3 ]   # was 0x6084ffff: simulator: the table's length, now 0xffd3
+      - [ be32, 0x000df938, 0xfb210078 ]   # was 0xfb210110: simulator: a day's run: its loop counter, out of the stack table's way, now 0x78
+      - [ be32, 0x000df948, 0xe8610078 ]   # was 0xe8610110: simulator: a day's run: its loop counter, out of the stack table's way, now 0x78
+      - [ be32, 0x000dfc18, 0xe8610078 ]   # was 0xe8610110: simulator: a day's run: its loop counter, out of the stack table's way, now 0x78
+      - [ be32, 0x000dfc24, 0xf8610078 ]   # was 0xf8610110: simulator: a day's run: its loop counter, out of the stack table's way, now 0x78
+      - [ be32, 0x000dfd24, 0xfa210078 ]   # was 0xfa210110: simulator: a day's run: its loop counter, out of the stack table's way, now 0x78
+      - [ calloc, 0x000dc8e4, 2 ]   # the game's 0x307f0328 goes to our code
+      - [ be32, 0x000dc8e4, 0x3c7f0001 ]   # addis r3,r31,1    the simulator + 0x10000
+      - [ be32, 0x000dc8e4, 0x3063fa54 ]   # addic r3,r3,-0x5ac  list B's new place
+      - [ calloc, 0x000e3650, 2 ]   # the game's 0x90a30328 goes to our code
+      - [ be32, 0x000e3650, 0x3c630001 ]   # addis r3,r3,1     the simulator + 4 x team + 0x10000
+      - [ be32, 0x000e3650, 0x90a3fa54 ]   # stw r5,-0x5ac(r3)  list B's new place
+      - [ calloc, 0x000e367c, 2 ]   # the game's 0x80a30328 goes to our code
+      - [ be32, 0x000e367c, 0x3c630001 ]   # addis r3,r3,1     the simulator + 4 x team + 0x10000
+      - [ be32, 0x000e367c, 0x80a3fa54 ]   # lwz r5,-0x5ac(r3)  list B's new place
+      - [ be32, 0x003df154, 0x38e00020 ]   # was 0x38e0001e: calendar loader: 32 NHL teams (a home team at or above the count is the All-Star game)
+      - [ be32, 0x00129c14, 0x38800020 ]   # was 0x3880001e: favourite-team list: count the NHL teams numbered below 32
+      - [ be32, 0x001271dc, 0x2c850020 ]   # was 0x2c85001e: team lists' order: teams 0-31 first, by name (first team)
+      - [ be32, 0x001271e8, 0x2c050020 ]   # was 0x2c05001e: team lists' order: teams 0-31 first, by name (second team)
+      - [ be32, 0x00127200, 0x2c050020 ]   # was 0x2c05001e: team lists' order: teams 0-31 first, by name (first team 32 or more)
+      - [ be32, 0x002de654, 0xf821e641 ]   # was 0xf821e7d1: Be a GM team picker: room for 32 teams on the stack
+      - [ be32, 0x002de65c, 0xf80119d0 ]   # was 0xf8011840: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de660, 0xfbe119b8 ]   # was 0xfbe11828: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de668, 0xfba119a8 ]   # was 0xfba11818: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de66c, 0xfb411990 ]   # was 0xfb411800: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de678, 0xfbc119b0 ]   # was 0xfbc11820: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de68c, 0xfb8119a0 ]   # was 0xfb811810: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de690, 0xfb611998 ]   # was 0xfb611808: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de694, 0xfb211988 ]   # was 0xfb2117f8: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de698, 0xfb011980 ]   # was 0xfb0117f0: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de9c0, 0xe80119d0 ]   # was 0xe8011840: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de9c8, 0xeb011980 ]   # was 0xeb0117f0: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de9cc, 0xeb211988 ]   # was 0xeb2117f8: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de9d0, 0xeb411990 ]   # was 0xeb411800: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de9d4, 0xeb611998 ]   # was 0xeb611808: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de9d8, 0xeb8119a0 ]   # was 0xeb811810: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de9dc, 0xeba119a8 ]   # was 0xeba11818: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de9e0, 0xebc119b0 ]   # was 0xebc11820: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de9e4, 0xebe119b8 ]   # was 0xebe11828: Be a GM team picker: a saved register above the 32 teams
+      - [ be32, 0x002de9e8, 0x382119c0 ]   # was 0x38211830: Be a GM team picker: give the bigger frame back
+      - [ be32, 0x003bd918, 0x38600180 ]   # was 0x38600168: staff counts: room for 32 teams
+      - [ be32, 0x003bd938, 0x38800180 ]   # was 0x38800168: staff counts: clear 32 teams
+      - [ be32, 0x003bda2c, 0x2c180020 ]   # was 0x2c18001e: staff counts: number 32 teams
+      - [ be32, 0x00285ae0, 0x6063a020 ]   # was 0x606393a8: season calendar: room for the preseason of 32 teams
+      - [ be32, 0x00285b08, 0x38a005b8 ]   # was 0x38a00546: season calendar: clear all of it
+      - [ be32, 0x01ab2428, 0x000000dc ]   # was 0x0000001e: All-Star game: the Eastern All-Stars from EASHL 1 (data)
+      - [ be32, 0x01ab242c, 0x000000dd ]   # was 0x0000001f: All-Star game: the Western All-Stars from EASHL 2 (data)
+      - [ calloc, 0x003dfb4c, 3 ]   # the game's 0x7c1e2000 goes to our code
+      - [ be32, 0x003dfb4c, 0x7c1e1800 ]   # cmpw r30,r3       a team against itself?
+      - [ be32, 0x003dfb4c, 0x41820008 ]   # beq +8            yes: equal, so not below the count: the All-Star game
+      - [ be32, 0x003dfb4c, 0x7c1e2000 ]   # cmpw r30,r4       the game's own instruction: home at or above the count
+      - [ be32, 0x003c5574, 0x38800020 ]   # was 0x3880001e: draft: 32 teams (a loaded draft)
+      - [ be32, 0x003c6074, 0x38600020 ]   # was 0x3860001e: draft: 32 teams (a new draft)
+      - [ be32, 0x003c45c0, 0x2c1b0020 ]   # was 0x2c1b001e: draft: the owners of a round's 32 picks
+      - [ be32, 0x003c58f8, 0x2c1c00e0 ]   # was 0x2c1c00d2: draft: simulate the rest of 7 x 32 picks
+      - [ be32, 0x003c5b50, 0x2c1d0020 ]   # was 0x2c1d001e: draft: prospect lists for 32 teams
+      - [ be32, 0x003c6324, 0x3bc0001f ]   # was 0x3bc0001d: draft lottery: start from the last of 32
+      - [ be32, 0x003c6388, 0x2c1f0010 ]   # was 0x2c1f000e: draft lottery: all 16 teams that missed the playoffs
+      - [ be32, 0x003c63a4, 0x38600010 ]   # was 0x3860000e: draft lottery: later rounds' order of all 16
+      - [ be32, 0x003c6674, 0x2c1e0020 ]   # was 0x2c1e001e: draft: playoff teams among 32
+      - [ be32, 0x003c6f8c, 0x90670040 ]   # was 0x90670038: draft: round 1's playoff teams pick 17-32
+      - [ be32, 0x003c6fa0, 0x90660040 ]   # was 0x90660038: draft: later rounds' playoff teams pick 17-32
+      - [ be32, 0x003c6fec, 0x38e00020 ]   # was 0x38e0001e: draft: number the picks 32 to a round
+      - [ be32, 0x003c70f8, 0x2c060020 ]   # was 0x2c06001e: draft: a team's place among 32
+      - [ be32, 0x003c60c4, 0x38600000 ]   # was 0x4bead3d9: draft: always the lottery (the fixed 2015 order has 30 teams)
+      - [ be32, 0x00228570, 0x2c130020 ]   # was 0x2c13001e: Season set-up: draft picks for 32 teams
+      - [ be32, 0x002288c4, 0x2c1c0020 ]   # was 0x2c1c001e: new year: draft picks for 32 teams
+      - [ be32, 0x002289a0, 0x2c190020 ]   # was 0x2c19001e: new year: draft picks for 32 teams (second way)
+      - [ be32, 0x003c6f24, 0x38e0000e ]   # was 0xe8e10608: draft: round 1 takes 14 from the lottery's stack (15 and 16 are in already)
+      - [ be32, 0x000dfee0, 0x3900001e ]   # was 0x8103029c: sim: read Be a GM's 30 places of the order, not 32
+      - [ calloc, 0x000dfef0, 2 ]   # the game's 0x61270000 goes to our code
+      - [ be32, 0x000dfef0, 0x8103029c ]   # lwz r8,0x29c(r3)  r8 = 32 again: teams without a place get the default
+      - [ be32, 0x000dfef0, 0x61270000 ]   # ori r7,r9,0       the game's own instruction
+      - [ calloc, 0x003c63fc, 48 ]   # the game's 0x2c0500fa goes to our code
+      - [ be32, 0x003c63fc, 0x38800000 ]   # li r4,0           the worst team ...
+      - [ be32, 0x003c63fc, 0x2c0500b9 ]   # cmpwi r5,185
+      - [ be32, 0x003c63fc, 0x418000b0 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c050140 ]   # cmpwi r5,320
+      - [ be32, 0x003c63fc, 0x418000a4 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c0501b3 ]   # cmpwi r5,435
+      - [ be32, 0x003c63fc, 0x41800098 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c050212 ]   # cmpwi r5,530
+      - [ be32, 0x003c63fc, 0x4180008c ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c050267 ]   # cmpwi r5,615
+      - [ be32, 0x003c63fc, 0x41800080 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c0502b2 ]   # cmpwi r5,690
+      - [ be32, 0x003c63fc, 0x41800074 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c0502f3 ]   # cmpwi r5,755
+      - [ be32, 0x003c63fc, 0x41800068 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c05032f ]   # cmpwi r5,815
+      - [ be32, 0x003c63fc, 0x4180005c ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c050361 ]   # cmpwi r5,865
+      - [ be32, 0x003c63fc, 0x41800050 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c050384 ]   # cmpwi r5,900
+      - [ be32, 0x003c63fc, 0x41800044 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c0503a2 ]   # cmpwi r5,930
+      - [ be32, 0x003c63fc, 0x41800038 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c0503bb ]   # cmpwi r5,955
+      - [ be32, 0x003c63fc, 0x4180002c ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c0503cf ]   # cmpwi r5,975
+      - [ be32, 0x003c63fc, 0x41800020 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c0503de ]   # cmpwi r5,990
+      - [ be32, 0x003c63fc, 0x41800014 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x2c0503e3 ]   # cmpwi r5,995
+      - [ be32, 0x003c63fc, 0x41800008 ]   # blt               found
+      - [ be32, 0x003c63fc, 0x38840001 ]   # addi r4,r4,1      ... or the next
+      - [ be32, 0x003c63fc, 0x38a00000 ]   # li r5,0           found: the game takes r4
+      - [ be32, 0x003c63fc, 0x2c0500fa ]   # cmpwi r5,250      the game's own instruction
+      - [ calloc, 0x003c65c4, 7 ]   # the game's 0x93e10088 goes to our code
+      - [ be32, 0x003c65c4, 0xe8610650 ]   # ld r3,0x650(r1)   the draft
+      - [ be32, 0x003c65c4, 0x80c3013c ]   # lwz r6,0x13c(r3)  round 1's order
+      - [ be32, 0x003c65c4, 0x80e100c0 ]   # lwz r7,0xc0(r1)   the draw's 15th
+      - [ be32, 0x003c65c4, 0x90e60038 ]   # stw r7,0x38(r6)   picks 15th in round 1
+      - [ be32, 0x003c65c4, 0x80e100c4 ]   # lwz r7,0xc4(r1)   the draw's 16th
+      - [ be32, 0x003c65c4, 0x90e6003c ]   # stw r7,0x3c(r6)   picks 16th
+      - [ be32, 0x003c65c4, 0x93e10088 ]   # stw r31,0x88(r1)  the game's own instruction: the winner picks first
+      - [ be32, 0x001c7bb8, 0x2c050020 ]   # was 0x2c05001e: farm work: a call-up by Seattle / Vegas goes to their NHL team
+      - [ be32, 0x001c4614, 0x2c060020 ]   # was 0x2c06001e: farm work: Seattle / Vegas are NHL teams when a player joins them
+      - [ be32, 0x001ccbac, 0x2c1e0020 ]   # was 0x2c1e001e: season work: Seattle / Vegas get the new season's roster work
+      - [ be32, 0x0029d288, 0x3860008c ]   # was 0x38600084: season work: the team list holds 32
+      - [ be32, 0x0022e1bc, 0x38a00080 ]   # was 0x38a00078: season work: clear the 32 places
+      - [ be32, 0x00282d94, 0x2c1f0020 ]   # was 0x2c1f001e: daily: the computer GMs of Seattle / Vegas look after their rosters
+      - [ be32, 0x0028be4c, 0x2c1f0020 ]   # was 0x2c1f001e: the computer GMs of Seattle / Vegas look after their rosters (second place)
+      - [ be32, 0x00f3d448, 0x2c030020 ]   # was 0x2c03001e: daily roster check: the list of 32 NHL teams
+      - [ be32, 0x00f3d4d4, 0x2c1d0020 ]   # was 0x2c1d001e: daily roster check: the farm teams of 32 NHL teams
+      - [ be32, 0x00f3d51c, 0x2c030020 ]   # was 0x2c03001e: daily roster check: Seattle / Vegas get full rosters and lines (a trade left Seattle short)
+      - [ be32, 0x0029dd3c, 0x2c1c0020 ]   # was 0x2c1c001e: re-signing: Seattle / Vegas re-sign their players
+      - [ be32, 0x0029ea28, 0x2c170020 ]   # was 0x2c17001e: new season: Seattle / Vegas fill their rosters
+      - [ be32, 0x0029eb9c, 0x2c1c0020 ]   # was 0x2c1c001e: new season: Seattle / Vegas set their lines
+      - [ be32, 0x00297bf8, 0x2c1f0000 ]   # was 0x63e30000: game day: is there a second partner club? (cmpwi r31,0)
+      - [ be32, 0x00297bfc, 0x41820048 ]   # was 0x4bf2c879: game day: none, so no roster move (beq 0x296824; the lookup it replaces was unused)
+      - [ be32, 0x002848f0, 0xf821f7f1 ]   # was 0xf821f871: next season's calendar: 0x80 bytes more stack
+      - [ be32, 0x002848f8, 0xf8010820 ]   # was 0xf80107a0: next season's calendar: the return address above it
+      - [ be32, 0x00284930, 0x81210884 ]   # was 0x81210804: next season's calendar: the caller's 9th word above it
+      - [ be32, 0x002852f0, 0xe8010820 ]   # was 0xe80107a0: next season's calendar: the return address above it
+      - [ be32, 0x00285340, 0x38210810 ]   # was 0x38210790: next season's calendar: give the bigger frame back
+      - [ be32, 0x00284a8c, 0x30a10790 ]   # was 0x30a100c0: next season's calendar: the team map of 32 in the new room
+      - [ be32, 0x0028524c, 0x80840790 ]   # was 0x808400c0: next season's calendar: an away team from the map of 32
+      - [ be32, 0x00285250, 0x80630790 ]   # was 0x806300c0: next season's calendar: a home team from the map of 32
+      - [ be32, 0x01ace784, 0x00000541 ]   # was 0x0000050b: roster room: nhlfutureschedule holds 1345 rows (data)
+      - [ be32, 0x01ace78c, 0x00000541 ]   # was 0x0000050b: roster room: nhlschedule holds 1345 rows (data)
+      - [ calloc, 0x00140754, 4 ]   # the game's 0x607a0000 goes to our code
+      - [ be32, 0x00140754, 0x2c03001e ]   # cmpwi r3,30      more teams than the ranking's room?
+      - [ be32, 0x00140754, 0x40810008 ]   # ble +8
+      - [ be32, 0x00140754, 0x3860001e ]   # li r3,30         yes: the first 30
+      - [ be32, 0x00140754, 0x607a0000 ]   # ori r26,r3,0      the game's own instruction: the count
+      - [ be32, 0x00228394, 0x1c83ff10 ]   # was 0x78642ea4: draft pick keys at the Season set-up: mulli r4,r3,-240  (was sldi r4,r3,5) r4 as the game leaves it
+      - [ be32, 0x00228398, 0x1c6300e0 ]   # was 0x7c841810: draft pick keys at the Season set-up: mulli r3,r3,224  (was subfc) the year's first key
+      - [ be32, 0x0022839c, 0x60000000 ]   # was 0x7c632014: draft pick keys at the Season set-up: nop               (was addc)
+      - [ be32, 0x002283a0, 0x60000000 ]   # was 0x78641f24: draft pick keys at the Season set-up: nop               (was sldi r4,r3,3)
+      - [ be32, 0x002283a4, 0x60000000 ]   # was 0x7c641810: draft pick keys at the Season set-up: nop               (was subfc: m x 210)
+      - [ be32, 0x002286f4, 0x1c83ff10 ]   # was 0x78642ea4: draft pick keys of a new year: mulli r4,r3,-240  (was sldi r4,r3,5) r4 as the game leaves it
+      - [ be32, 0x002286f8, 0x1c6300e0 ]   # was 0x7c841810: draft pick keys of a new year: mulli r3,r3,224  (was subfc) the year's first key
+      - [ be32, 0x002286fc, 0x60000000 ]   # was 0x7c632014: draft pick keys of a new year: nop               (was addc)
+      - [ be32, 0x00228700, 0x60000000 ]   # was 0x78641f24: draft pick keys of a new year: nop               (was sldi r4,r3,3)
+      - [ be32, 0x00228704, 0x60000000 ]   # was 0x7c641810: draft pick keys of a new year: nop               (was subfc: m x 210)
+      - [ be32, 0x00488688, 0x2c1f0020 ]   # was 0x2c1f001e: roster plan: a player of Seattle / Vegas is on an NHL team
+      - [ be32, 0x0048e244, 0x2c030020 ]   # was 0x2c03001e: roster plan: Seattle's / Vegas's farm players count in the farm, not on the NHL roster
+      - [ be32, 0x00496514, 0x2c030020 ]   # was 0x2c03001e: roster plan: Seattle's / Vegas's money record is brought up to date after a plan
+      - [ be32, 0x00220ee0, 0x38800040 ]   # was 0x3880003c: a player's team (0x220834): a team of the league's 64, Coachella Valley / Henderson too
+      - [ be32, 0x002217f4, 0x38800040 ]   # was 0x3880003c: a player's team (0x2211d8): a team of the league's 64
+      - [ be32, 0x00462838, 0x2c9d0020 ]   # was 0x2c9d001e: Be a Pro set-up: a pro of Seattle / Vegas is on an NHL team
+      - [ be32, 0x0045b284, 0x2c83001f ]   # was 0x2c83001d: Be a Pro: Seattle and Vegas are NHL teams (0 to 31)
+      - [ be32, 0x0045d524, 0x2c180020 ]   # was 0x2c18001e: Be a Pro: Seattle / Vegas take the NHL's branch (1 of 4)
+      - [ be32, 0x0045d5ec, 0x2c180020 ]   # was 0x2c18001e: Be a Pro: Seattle / Vegas take the NHL's branch (2 of 4)
+      - [ be32, 0x0045d6fc, 0x2c180020 ]   # was 0x2c18001e: Be a Pro: Seattle / Vegas take the NHL's branch (3 of 4)
+      - [ be32, 0x0045d7b8, 0x2c180020 ]   # was 0x2c18001e: Be a Pro: Seattle / Vegas take the NHL's branch (4 of 4)
+      - [ be32, 0x0045a848, 0x2c1d0020 ]   # was 0x2c1d001e: Be a Pro: a pro of Seattle / Vegas has his own team as NHL team, his farm club as farm team
+      - [ be32, 0x004a8d70, 0x4bfffe90 ]   # was 0xf821ff81: the lowest / highest rookie salary (0x4a73b0, was stdu): b 0x4a7240, the same table (rows 3 / 4)
+      - [ calloc, 0x004a8c00, 90 ]   # the game's 0xf821ff61 goes to our code
+      - [ be32, 0x004a8c00, 0x2c050000 ]   # cmpwi r5,0        the season's number below 0?
+      - [ be32, 0x004a8c00, 0x40800008 ]   # bge +8
+      - [ be32, 0x004a8c00, 0x38a00000 ]   # li r5,0           yes: the first
+      - [ be32, 0x004a8c00, 0x2c050003 ]   # cmpwi r5,3        past the table?
+      - [ be32, 0x004a8c00, 0x40810008 ]   # ble +8
+      - [ be32, 0x004a8c00, 0x38a00003 ]   # li r5,3           yes: the last season's numbers
+      - [ be32, 0x004a8c00, 0x5486103a ]   # slwi r6,r4,2      the key: row x 4 + season
+      - [ be32, 0x004a8c00, 0x7cc62a14 ]   # add r6,r6,r5
+      - [ be32, 0x004a8c00, 0x2c060000 ]   # cmpwi r6,0       floor, 2026-27?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c600495 ]   # lis r3,0x495
+      - [ be32, 0x004a8c00, 0x606366a0 ]   # ori r3,r3,0x66a0   $76,900,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060001 ]   # cmpwi r6,1       floor, 2027-28?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c600500 ]   # lis r3,0x500
+      - [ be32, 0x004a8c00, 0x60633660 ]   # ori r3,r3,0x3660   $83,900,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060002 ]   # cmpwi r6,2       floor, 2028-29?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c60059f ]   # lis r3,0x59f
+      - [ be32, 0x004a8c00, 0x6063aab0 ]   # ori r3,r3,0xaab0   $94,350,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060003 ]   # cmpwi r6,3       floor, 2029-30?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c60059f ]   # lis r3,0x59f
+      - [ be32, 0x004a8c00, 0x6063aab0 ]   # ori r3,r3,0xaab0   $94,350,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060004 ]   # cmpwi r6,4       cap, 2026-27?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c600632 ]   # lis r3,0x632
+      - [ be32, 0x004a8c00, 0x6063ea00 ]   # ori r3,r3,0xea00   $104,000,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060005 ]   # cmpwi r6,5       cap, 2027-28?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c6006c3 ]   # lis r3,0x6c3
+      - [ be32, 0x004a8c00, 0x6063df60 ]   # ori r3,r3,0xdf60   $113,500,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060006 ]   # cmpwi r6,6       cap, 2028-29?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c600799 ]   # lis r3,0x799
+      - [ be32, 0x004a8c00, 0x60637ee0 ]   # ori r3,r3,0x7ee0   $127,500,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060007 ]   # cmpwi r6,7       cap, 2029-30?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c600799 ]   # lis r3,0x799
+      - [ be32, 0x004a8c00, 0x60637ee0 ]   # ori r3,r3,0x7ee0   $127,500,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c06000c ]   # cmpwi r6,12       lowest salary, 2026-27?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c60000c ]   # lis r3,0xc
+      - [ be32, 0x004a8c00, 0x6063f850 ]   # ori r3,r3,0xf850   $850,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c06000d ]   # cmpwi r6,13       lowest salary, 2027-28?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c60000d ]   # lis r3,0xd
+      - [ be32, 0x004a8c00, 0x6063bba0 ]   # ori r3,r3,0xbba0   $900,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c06000e ]   # cmpwi r6,14       lowest salary, 2028-29?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c60000e ]   # lis r3,0xe
+      - [ be32, 0x004a8c00, 0x60637ef0 ]   # ori r3,r3,0x7ef0   $950,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c06000f ]   # cmpwi r6,15       lowest salary, 2029-30?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c60000f ]   # lis r3,0xf
+      - [ be32, 0x004a8c00, 0x60634240 ]   # ori r3,r3,0x4240   $1,000,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060010 ]   # cmpwi r6,16       highest rookie salary, 2026-27?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c60000f ]   # lis r3,0xf
+      - [ be32, 0x004a8c00, 0x6063a3e8 ]   # ori r3,r3,0xa3e8   $1,025,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060011 ]   # cmpwi r6,17       highest rookie salary, 2027-28?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c600010 ]   # lis r3,0x10
+      - [ be32, 0x004a8c00, 0x60636738 ]   # ori r3,r3,0x6738   $1,075,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060012 ]   # cmpwi r6,18       highest rookie salary, 2028-29?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c600011 ]   # lis r3,0x11
+      - [ be32, 0x004a8c00, 0x60632a88 ]   # ori r3,r3,0x2a88   $1,125,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x2c060013 ]   # cmpwi r6,19       highest rookie salary, 2029-30?
+      - [ be32, 0x004a8c00, 0x40820010 ]   # bne +16
+      - [ be32, 0x004a8c00, 0x3c600011 ]   # lis r3,0x11
+      - [ be32, 0x004a8c00, 0x6063edd8 ]   # ori r3,r3,0xedd8   $1,175,000
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x004a8c00, 0x38600000 ]   # li r3,0           another row: none (the game asks for none)
+      - [ be32, 0x004a8c00, 0x4e800020 ]   # blr
+      - [ be32, 0x001284d8, 0x2c960001 ]   # was 0x57a3063e: team list: cmpwi cr1,r22,1 (was clrlwi r3,r29,24) a created team?
+      - [ be32, 0x001284dc, 0x40860028 ]   # was 0x2c960001: team list: bne cr1,0x128434 (was cmpwi cr1,r22,1) no: the league check
+      - [ be32, 0x001284e0, 0x88610100 ]   # was 0x2c030000: team list: lbz r3,0x100(r1) (was cmpwi r3,0) the team's league
+      - [ be32, 0x001284e4, 0x2c03000d ]   # was 0x41820008: team list: cmpwi r3,13 (was beq 0x12841c) Custom?
+      - [ be32, 0x001284e8, 0x4082001c ]   # was 0x418601ec: team list: bne 0x128434 (was beq cr1,0x128604) a created team in a real league: the league check, as for a club
+      - [ be32, 0x001284ec, 0x57a3063e ]   # was 0x2c1f000d: team list: clrlwi r3,r29,24 (was cmpwi r31,13) a created Custom team
+      - [ be32, 0x001284f0, 0x2c030000 ]   # was 0x41820014: team list: cmpwi r3,0 (was beq 0x128434) the caller wants none?
+      - [ be32, 0x001284f4, 0x408201e0 ]   # was 0x2c960001: team list: bne 0x128604 (was cmpwi cr1,r22,1) yes: left out, as before
+      - [ be32, 0x001284f8, 0x4800000c ]   # was 0x2c1f0010: team list: b 0x128434 (was cmpwi r31,16) else the league check, as before
+      - [ be32, 0x001284fc, 0x60000000 ]   # was 0x41820008: team list: nop (was beq 0x128434)
+      - [ be32, 0x00128500, 0x60000000 ]   # was 0x418601d4: team list: nop (was beq cr1,0x128604)
+      - [ calloc, 0x002a7ae8, 5 ]   # the game's 0x88610110 goes to our code
+      - [ be32, 0x002a7ae8, 0x88610110 ]   # lbz r3,0x110(r1)  the game's own: the table flag (1 = a created team)
+      - [ be32, 0x002a7ae8, 0x88810100 ]   # lbz r4,0x100(r1)  the team's league (r4 is set again before it is read)
+      - [ be32, 0x002a7ae8, 0x2c04000d ]   # cmpwi r4,13       Custom?
+      - [ be32, 0x002a7ae8, 0x41820008 ]   # beq +8            yes: as the game does
+      - [ be32, 0x002a7ae8, 0x38600000 ]   # li r3,0           a created team in a real league: named the club way
+      - [ calloc, 0x002a7cf0, 5 ]   # the game's 0x88610110 goes to our code
+      - [ be32, 0x002a7cf0, 0x88610110 ]   # lbz r3,0x110(r1)  the game's own: the table flag (1 = a created team)
+      - [ be32, 0x002a7cf0, 0x88810100 ]   # lbz r4,0x100(r1)  the team's league (r4 is set again before it is read)
+      - [ be32, 0x002a7cf0, 0x2c04000d ]   # cmpwi r4,13       Custom?
+      - [ be32, 0x002a7cf0, 0x41820008 ]   # beq +8            yes: as the game does
+      - [ be32, 0x002a7cf0, 0x38600000 ]   # li r3,0           a created team in a real league: named the club way
+      - [ calloc, 0x002a7eb8, 5 ]   # the game's 0x88610110 goes to our code
+      - [ be32, 0x002a7eb8, 0x88610110 ]   # lbz r3,0x110(r1)  the game's own: the table flag (1 = a created team)
+      - [ be32, 0x002a7eb8, 0x88810100 ]   # lbz r4,0x100(r1)  the team's league (r4 is set again before it is read)
+      - [ be32, 0x002a7eb8, 0x2c04000d ]   # cmpwi r4,13       Custom?
+      - [ be32, 0x002a7eb8, 0x41820008 ]   # beq +8            yes: as the game does
+      - [ be32, 0x002a7eb8, 0x38600000 ]   # li r3,0           a created team in a real league: named the club way
+      - [ calloc, 0x002a8038, 5 ]   # the game's 0x88610110 goes to our code
+      - [ be32, 0x002a8038, 0x88610110 ]   # lbz r3,0x110(r1)  the game's own: the table flag (1 = a created team)
+      - [ be32, 0x002a8038, 0x88810100 ]   # lbz r4,0x100(r1)  the team's league (r4 is set again before it is read)
+      - [ be32, 0x002a8038, 0x2c04000d ]   # cmpwi r4,13       Custom?
+      - [ be32, 0x002a8038, 0x41820008 ]   # beq +8            yes: as the game does
+      - [ be32, 0x002a8038, 0x38600000 ]   # li r3,0           a created team in a real league: named the club way
+      - [ calloc, 0x002a817c, 5 ]   # the game's 0x88610110 goes to our code
+      - [ be32, 0x002a817c, 0x88610110 ]   # lbz r3,0x110(r1)  the game's own: the table flag (1 = a created team)
+      - [ be32, 0x002a817c, 0x88810100 ]   # lbz r4,0x100(r1)  the team's league (r4 is set again before it is read)
+      - [ be32, 0x002a817c, 0x2c04000d ]   # cmpwi r4,13       Custom?
+      - [ be32, 0x002a817c, 0x41820008 ]   # beq +8            yes: as the game does
+      - [ be32, 0x002a817c, 0x38600000 ]   # li r3,0           a created team in a real league: named the club way
+      - [ calloc, 0x0012848c, 131 ]   # the game's 0x2c130000 goes to our code
+      - [ be32, 0x0012848c, 0x2c1400de ]   # cmpwi r20,222       a custom slot?
+      - [ be32, 0x0012848c, 0x41800204 ]   # blt done          no: as before
+      - [ be32, 0x0012848c, 0xf821fec1 ]   # stdu r1,-0x140(r1) room for the query (as 0x129c04's)
+      - [ be32, 0x0012848c, 0x2c1400fc ]   # cmpwi r20,252       past the last team?
+      - [ be32, 0x0012848c, 0x408001e0 ]   # bge out
+      - [ be32, 0x0012848c, 0x3d80003d ]   # lis r12,0x3d  (1.01: 0x3d8c80)
+      - [ be32, 0x0012848c, 0x618c8c80 ]   # ori r12,r12,0x7770
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0x3d7770: the database
+      - [ be32, 0x0012848c, 0x90610110 ]   # stw r3,0x110(r1)
+      - [ be32, 0x0012848c, 0x38610078 ]   # addi r3,r1,0x78
+      - [ be32, 0x0012848c, 0x3c80b105 ]   # lis r4,0xb105
+      - [ be32, 0x0012848c, 0x608452ac ]   # ori r4,r4,0x52ac   "index"
+      - [ be32, 0x0012848c, 0x78840020 ]   # clrldi r4,r4,32
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc4a0c)
+      - [ be32, 0x0012848c, 0x618c4a0c ]   # ori r12,r12,0x302c
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc302c: a field by its name's hash
+      - [ be32, 0x0012848c, 0x38610074 ]   # addi r3,r1,0x74
+      - [ be32, 0x0012848c, 0x80810110 ]   # lwz r4,0x110(r1)
+      - [ be32, 0x0012848c, 0x38a10078 ]   # addi r5,r1,0x78
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc2684)
+      - [ be32, 0x0012848c, 0x618c2684 ]   # ori r12,r12,0xca4
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc0ca4: a table reference
+      - [ be32, 0x0012848c, 0x3c6001a8 ]   # lis r3,0x1a8  (1.01: 0x1a7c89c)
+      - [ be32, 0x0012848c, 0x30a3c89c ]   # addic r5,r3,-0x5364
+      - [ be32, 0x0012848c, 0x80a50070 ]   # lwz r5,0x70(r5)   exhibitionteams
+      - [ be32, 0x0012848c, 0x7ca507b4 ]   # extsw r5,r5
+      - [ be32, 0x0012848c, 0x38610070 ]   # addi r3,r1,0x70
+      - [ be32, 0x0012848c, 0x38810074 ]   # addi r4,r1,0x74
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc6d58)
+      - [ be32, 0x0012848c, 0x618c6d58 ]   # ori r12,r12,0x5378
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc5378: a query on the table
+      - [ be32, 0x0012848c, 0x38610094 ]   # addi r3,r1,0x94
+      - [ be32, 0x0012848c, 0x3c80b105 ]   # lis r4,0xb105
+      - [ be32, 0x0012848c, 0x608452ac ]   # ori r4,r4,0x52ac   "index"
+      - [ be32, 0x0012848c, 0x78840020 ]   # clrldi r4,r4,32
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc4a0c)
+      - [ be32, 0x0012848c, 0x618c4a0c ]   # ori r12,r12,0x302c
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc302c: a field by its name's hash
+      - [ be32, 0x0012848c, 0x38610094 ]   # addi r3,r1,0x94
+      - [ be32, 0x0012848c, 0x62840000 ]   # ori r4,r20,0      index = the id
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc51f4)
+      - [ be32, 0x0012848c, 0x618c51f4 ]   # ori r12,r12,0x3814
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc3814: field = value
+      - [ be32, 0x0012848c, 0x90610118 ]   # stw r3,0x118(r1)
+      - [ be32, 0x0012848c, 0x386100b0 ]   # addi r3,r1,0xb0
+      - [ be32, 0x0012848c, 0x3c800a24 ]   # lis r4,0xa24
+      - [ be32, 0x0012848c, 0x60849a27 ]   # ori r4,r4,0x9a27   "active"
+      - [ be32, 0x0012848c, 0x78840020 ]   # clrldi r4,r4,32
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc4a0c)
+      - [ be32, 0x0012848c, 0x618c4a0c ]   # ori r12,r12,0x302c
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc302c: a field by its name's hash
+      - [ be32, 0x0012848c, 0x386100b0 ]   # addi r3,r1,0xb0
+      - [ be32, 0x0012848c, 0x38800001 ]   # li r4,1           active = 1
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc51f4)
+      - [ be32, 0x0012848c, 0x618c51f4 ]   # ori r12,r12,0x3814
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc3814: field = value
+      - [ be32, 0x0012848c, 0x60640000 ]   # ori r4,r3,0
+      - [ be32, 0x0012848c, 0x80610118 ]   # lwz r3,0x118(r1)
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc5df8)
+      - [ be32, 0x0012848c, 0x618c5df8 ]   # ori r12,r12,0x4418
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc4418: and
+      - [ be32, 0x0012848c, 0x60640000 ]   # ori r4,r3,0
+      - [ be32, 0x0012848c, 0x38610070 ]   # addi r3,r1,0x70
+      - [ be32, 0x0012848c, 0x38a00001 ]   # li r5,1
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc6d74)
+      - [ be32, 0x0012848c, 0x618c6d74 ]   # ori r12,r12,0x5394
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc5394: where
+      - [ be32, 0x0012848c, 0x60640000 ]   # ori r4,r3,0
+      - [ be32, 0x0012848c, 0x386100cc ]   # addi r3,r1,0xcc
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc7628)
+      - [ be32, 0x0012848c, 0x618c7628 ]   # ori r12,r12,0x5c48
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc5c48: run it
+      - [ be32, 0x0012848c, 0x386100b0 ]   # addi r3,r1,0xb0
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc4c24)
+      - [ be32, 0x0012848c, 0x618c4c24 ]   # ori r12,r12,0x3244
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc3244: drop a field
+      - [ be32, 0x0012848c, 0x38610094 ]   # addi r3,r1,0x94
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc4c24)
+      - [ be32, 0x0012848c, 0x618c4c24 ]   # ori r12,r12,0x3244
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc3244: drop a field
+      - [ be32, 0x0012848c, 0x38610070 ]   # addi r3,r1,0x70
+      - [ be32, 0x0012848c, 0x3d800001 ]   # lis r12,0x1  (1.01: 0x17dd0)
+      - [ be32, 0x0012848c, 0x618c7dd0 ]   # ori r12,r12,0x7dd0
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0x17dd0: drop a query part
+      - [ be32, 0x0012848c, 0x38610074 ]   # addi r3,r1,0x74
+      - [ be32, 0x0012848c, 0x3d800001 ]   # lis r12,0x1  (1.01: 0x17dd0)
+      - [ be32, 0x0012848c, 0x618c7dd0 ]   # ori r12,r12,0x7dd0
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0x17dd0: drop a query part
+      - [ be32, 0x0012848c, 0x38610078 ]   # addi r3,r1,0x78
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc4c24)
+      - [ be32, 0x0012848c, 0x618c4c24 ]   # ori r12,r12,0x3244
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc3244: drop a field
+      - [ be32, 0x0012848c, 0x386100cc ]   # addi r3,r1,0xcc
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdca080)
+      - [ be32, 0x0012848c, 0x618ca080 ]   # ori r12,r12,0x86a0
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc86a0: rows found
+      - [ be32, 0x0012848c, 0x90610118 ]   # stw r3,0x118(r1)
+      - [ be32, 0x0012848c, 0x386100cc ]   # addi r3,r1,0xcc
+      - [ be32, 0x0012848c, 0x3d8000dc ]   # lis r12,0xdc  (1.01: 0xdc6864)
+      - [ be32, 0x0012848c, 0x618c6864 ]   # ori r12,r12,0x4e84
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800421 ]   # bctrl             0xdc4e84: drop the result
+      - [ be32, 0x0012848c, 0x80610118 ]   # lwz r3,0x118(r1)
+      - [ be32, 0x0012848c, 0x2c030000 ]   # cmpwi r3,0        switched on?
+      - [ be32, 0x0012848c, 0x40820020 ]   # bne found         yes: this id
+      - [ be32, 0x0012848c, 0x3a940001 ]   # addi r20,r20,1    no: the next
+      - [ be32, 0x0012848c, 0x4bfffe20 ]   # b loop
+      - [ be32, 0x0012848c, 0x38210140 ]   # addi r1,r1,0x140
+      - [ be32, 0x0012848c, 0x3d800012 ]   # lis r12,0x12  (1.01: 0x1286e8)
+      - [ be32, 0x0012848c, 0x618c86e8 ]   # ori r12,r12,0x8618
+      - [ be32, 0x0012848c, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0012848c, 0x4e800420 ]   # bctr              none left: the walk ends (0x128618)
+      - [ be32, 0x0012848c, 0x38210140 ]   # addi r1,r1,0x140
+      - [ be32, 0x0012848c, 0x2c130000 ]   # cmpwi r19,0       the game's own
+      - [ be32, 0x0028824c, 0x60000000 ]   # was 0x4bffe5e5: career setup: nop (was bl 0x285740, the Top Prospects teams): a CHL career keeps 126 team keys, none of them 127
+      - [ be32, 0x00285a0c, 0x48000060 ]   # was 0x41820060: season calendar: beq -> b, no Top Prospects game (its teams are left out; it was a team against itself on 28 January of the draft year)
+      - [ calloc, 0x0029fdd8, 15 ]   # the game's 0x481225f5 goes to our code
+      - [ be32, 0x0029fdd8, 0x38600000 ]   # li r3,0
+      - [ be32, 0x0029fdd8, 0x38800000 ]   # li r4,0
+      - [ be32, 0x0029fdd8, 0x38a00000 ]   # li r5,0
+      - [ be32, 0x0029fdd8, 0x3d800016 ]   # lis r12,0x16  (1.01: 0x163664)
+      - [ be32, 0x0029fdd8, 0x618c3664 ]   # ori r12,r12,0x35b4
+      - [ be32, 0x0029fdd8, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0029fdd8, 0x4e800421 ]   # bctrl             0x1635b4: the Top Prospects team (-16: none)
+      - [ be32, 0x0029fdd8, 0x2c030000 ]   # cmpwi r3,0        a Top Prospects team?
+      - [ be32, 0x0029fdd8, 0x41800018 ]   # blt skip          no (a career under 0.27/0.28): skip the event's run
+      - [ be32, 0x0029fdd8, 0x63e30000 ]   # ori r3,r31,0      the game's own: the event
+      - [ be32, 0x0029fdd8, 0x3d80003c ]   # lis r12,0x3c  (1.01: 0x3c23cc)
+      - [ be32, 0x0029fdd8, 0x618c23cc ]   # ori r12,r12,0xedc
+      - [ be32, 0x0029fdd8, 0x7d8903a6 ]   # mtctr r12
+      - [ be32, 0x0029fdd8, 0x4e800421 ]   # bctrl             0x3c0edc: the Top Prospects rosters and line-ups
+      - [ be32, 0x0029fdd8, 0x60000000 ]   # nop
+
+  NHL Legacy skip the intro:
+    Games:
+      NHL Legacy:
+        BLUS31540: [ 01.01 ]
+    Author: PuckPeak NHL Legacy Rosters
+    Patch Version: 0.1
+    Notes: Starts at Press Start, then one press to the main menu. No language pick (the game takes RPCS3's console language), no intro video, no legal screen, no autosave notice. Works on its own.
+    Patch:
+      - [ be32, 0x0220b9dc, 0x00000000 ]   # was 0x01000000: CBootflow's full-boot byte (data, the three after it are 0): the game's own quick boot, read at init 0x174ac, 0x406efc, 0x407128, 0x40726c: no language pick (the console's language), no intro video, no legal screen
+      - [ be32, 0x00fb4834, 0x48000024 ]   # was 0x41820024: FlowBoot::Start: beq -> b, always step 2: no autosave notice (SaveLoad message 12); autosave stays on
+
+  NHL Legacy no online login at boot:
+    Games:
+      NHL Legacy:
+        BLUS31540: [ 01.01 ]
+    Author: PuckPeak NHL Legacy Rosters
+    Patch Version: 0.1
+    Notes: No online login and no online boxes when the game starts. Online play still works (an online mode signs in when it is opened). Works on its own.
+    Patch:
+      - [ be32, 0x01cd614c, 0x020e9d80 ]   # was 0x020e9e10: COnlineSession's vtable slot 25 ShouldDoBootFlowLogin (data): the descriptor of li r3,0; blr (0x20410) instead of li r3,1 (0x34570); Flash then skips startBootLogin
+
+  NHL Legacy Puck Peak news on the main menu:
+    Games:
+      NHL Legacy:
+        BLUS31540: [ 01.01 ]
+    Author: PuckPeak NHL Legacy Rosters
+    Patch Version: 0.1
+    Notes: The news panel of the main menu shows the texts of the game's text file (Puck Peak's, with Photos, logos and team names) also when signed in online, never the server's news. Works on its own.
+    Patch:
+      - [ be32, 0x007ea758, 0x480004d8 ]   # was 0x418204d8: RequestDynamicMessages: beq -> b, the signed-out branch also when signed in: the offline messages of the game's text file (Puck Peak's), never the server's
+
+  NHL Legacy online play:
+    Games:
+      NHL Legacy:
+        BLUS31540: [ 01.01 ]
+    Author: PuckPeak NHL Legacy Rosters
+    Patch Version: 0.1
+    Notes: Lets the game sign in and play online through the Puck Peak server. It skips a crash on the online path, the online roster check and the tuner check. The words are Kaap0's multiplayer patch. Works on its own.
+    Patch:
+      - [ be32, 0x0087b11c, 0x2c030001 ]   # online roster check (update 1.01's own address)
+      - [ be32, 0x0087a010, 0x2c030001 ]   # online tuner check (update 1.01's own address)
+
+  NHL Legacy online start:
+    Games:
+      NHL Legacy:
+        BLUS31540: [ 01.01 ]
+    Author: PuckPeak NHL Legacy Rosters
+    Patch Version: 0.1
+    Notes: Takes the game to online play by itself when the Puck Peak program starts it for a lobby. Do not tick it yourself, the program switches it on for one start only.
+    Patch:
+      - [ be32, 0x01063e24, 0x38600000 ]   # was 0x4e9e0421: IsSelectPlayNowOnBoot at update 1.01's address: li r3,0 instead of the bctrl

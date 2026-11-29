@@ -164,6 +164,13 @@ void nhl_config_load(const char* config)
             else if (k == "ice_bounce") set_default("NHL_ICE_BOUNCE", e.val);       /* #298: 0 = no ice light on players */
         } else if (e.sec == "game") {
             if (k == "skip_intro") set_default("NHL_SKIP_INTRO", e.val);            /* #297 */
+            else if (k == "jersey_cap") set_default("NHL_JERSEY_CAP", e.val);       /* #328 */
+            else if (k == "team32") set_default("NHL_TEAM32", e.val);               /* #329 */
+            else if (k == "team32_season") set_default("NHL_T32_SEASON", e.val);    /* #330 */
+            else if (k == "stock_names") set_default("NHL_STOCK_NAMES", e.val);     /* #331 */
+            else if (k == "more_leagues") set_default("NHL_MORE_LEAGUES", e.val);   /* #332 */
+            else if (k == "league_names") set_default("NHL_LEAGUE_NAMES", e.val);   /* #332: "22=Name;23=Name" */
+            else if (k == "more_teams") set_default("NHL_MORE_TEAMS", e.val);       /* #333 (a team pack turns it on too) */
             else if (k == "usermusic_gain") set_default("NHL_USERMUSIC_GAIN", e.val); /* #320: dB */
         }
     }

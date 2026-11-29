@@ -55,6 +55,30 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
 - **Keyboard** (v1.0.3): WASD skates, arrows drive the d-pad, K/L/J/I are the face
   buttons. Keys come from the game window's own messages, not a global key poll.
 
+### Teams, leagues and rosters (launcher **GAME PATCH** page)
+- **More jersey slots**: rosters hold 1000 jerseys instead of 749. Normal rosters stay normal
+  size (they still work on RPCS3 and a PS3).
+- **32 teams**: Puck Peak's 32-team patch, built in. Seattle and Vegas play in Season and Be a
+  GM, with the real NHL and AHL calendar of a season you choose (2021-22 to 2026-27). Your
+  roster is converted as it loads.
+- **Stock team names**: gives a custom roster's teams the game's own names back, so they show
+  in game.
+- **New leagues and teams for modders**: league ids 22-31 and team slots 252-510 are free.
+  - A **team pack** mod adds a league and its teams from a text file, with its own players
+    and logos.
+  - Pack leagues play in Play Now and in **Season**: generated schedule, conferences and
+    divisions, standings with clinch letters, NHL-format playoffs.
+  - Teams need no borrowed club: a team with only a colour gets plain uniforms, helmets,
+    gloves and placeholder logos.
+  - Existing teams can be edited from text files too: glove and helmet colours per jersey,
+    jersey names on the select screen, and each team's city, name, abbreviation, menu lines,
+    conference, division and colours (tools/nhl_equipment_ini.py, tools/nhl_teams_ini.py).
+  - The examples are a 23-club KHL and an invented 16-club league in
+    [examples/teampacks](examples/teampacks/); the guide is
+    [docs/TEAMPACKS.md](docs/TEAMPACKS.md).
+- **Saves**: every mode keeps as many saves as you make (New Save Data, or over an existing
+  save). Season and Be a GM saves from before the league changes are converted as they load.
+
 ### Graphics options (beyond the PS3)
 | Option | Choices |
 |---|---|
@@ -73,13 +97,16 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
 - **Frame cap at 30** and **No crowd**, both for slow CPUs.
 
 ### Game options
-- **Skip the intro**: goes straight to the main menu (from Puck Peak's RPCS3 patch).
+- **Skip the intro**: goes straight to the main menu (from Puck Peak's RPCS3 patch). It is
+  on the GAME PATCH page with the team and roster options.
 
 ### Launcher (`NHLLauncher.exe`)
 - **Installer**: takes your disc (`.iso` or extracted folder) and the 1.01 update
   (`.pkg` or folder), then decrypts the EBOOT, extracts the files and builds the
   first-boot cache. No RPCS3 is needed.
-- **Settings**: every option above. Settings are saved to `nhl_settings.ini`.
+- **Settings**: every option above. GRAPHICS has the display, performance and quality
+  options; GAME PATCH has the changes to the game itself. Settings are saved to
+  `nhl_settings.ini`.
 - **Mods**: install, enable or disable, and reorder mods.
 - **Report a problem**: builds one zip with your note, your PC's specs (CPU, GPU and
   Windows version), the settings, the last two game logs and any F9 frame captures.
@@ -129,16 +156,23 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
 ps3recomp/ps3recomp-master/   the ps3recomp toolkit (runtime, HLE libs, D3D12 RSX backend, lifters),
                               with this port's changes
 nhl/port/                     the NHL project: CMake, boot/HLE glue, VP6 bridge, native Edge, SPU ISA pick
-nhl/port/handwritten/         hand-written preamble of the lifted ppu_recomp.h (restored after a relift)
+nhl/port/handwritten/         hand-written files copied into the lifted code (ppu_recomp.h preamble, nhl_tid.h)
 nhl/launcher/                 NHLLauncher: installer, settings, mods, bug report (Dear ImGui + D3D11)
 nhl/pgo/release296.profdata   PGO profile used for release builds
-tools/                        port scripts: post-lift hooks, flag pass, SPU lift, run/profiling helpers
+nhl/t32/                      Puck Peak's 32-team patch words (input of the 32-team lift) and the NHL / AHL
+                              schedules built into the exe
+nhl/extras/                   an RPCS3 patch for rosters with more than 749 jerseys
+tools/                        port scripts: post-lift hooks, flag pass, SPU lift, 32-team lift, team-pack logos,
+                              run/profiling helpers
+examples/teampacks/           team packs: the KHL (borrowed clubs) and an invented league (plain teams)
 edge/                         research scripts and a C reference for the SPU Edge geometry jobs
+docs/TEAMPACKS.md             how to make a team pack (new leagues and teams)
 docs/notes/                   the full engineering log (see below)
 ```
 
 Not included (you generate these yourself from your own copy of the game):
 - `nhl/port/recompiled/`: the lifted PPU code;
+- `nhl/port/nhl_t32_funcs.cpp`, `nhl/t32/baseline/`, `nhl/t32/patched/`: the 32-team lift;
 - `nhl/port/spu/` and `nhl/port/spu_avx2/`: the lifted SPU code;
 - any EBOOT, disc or update files.
 
@@ -151,7 +185,7 @@ The port was built step by step, and every finding, test run and fix was written
 | File | What it is |
 |---|---|
 | [docs/notes/NEXT_STEPS.md](docs/notes/NEXT_STEPS.md) | The working log: every investigation, test run and result, in order |
-| [docs/notes/LOCAL_PATCHES.md](docs/notes/LOCAL_PATCHES.md) | Every change made to ps3recomp and the lifted code, numbered (#1-#303), with the reason for each |
+| [docs/notes/LOCAL_PATCHES.md](docs/notes/LOCAL_PATCHES.md) | Every change made to ps3recomp and the lifted code, numbered (#1-#335), with the reason for each |
 | [docs/notes/FEASIBILITY.md](docs/notes/FEASIBILITY.md) | The first study of whether a static recomp of this game was possible |
 | [docs/notes/SPU_RECON.md](docs/notes/SPU_RECON.md) | How the game's SPU Job Manager, stage-0 loader and programs are laid out |
 | [docs/notes/RESOLUTION_SCALING_PLAN.md](docs/notes/RESOLUTION_SCALING_PLAN.md) | The design of native-resolution rendering |
@@ -178,6 +212,10 @@ tools. They are needed to decrypt your own copy at install time.
 The code written for this port is released under the [MIT License](LICENSE).
 Third-party components keep their own licenses:
 - **ps3recomp**: MIT, © Ned Heller / sp00nznet (`ps3recomp/ps3recomp-master/LICENSE`);
+- **Puck Peak**'s 32-team patch (`nhl/t32/t32_patch.json`, `puckpeak_101_patch.yml`): MIT
+  (`nhl/t32/LICENSE-PuckPeak.txt`);
+- the KHL example's player list (`examples/teampacks/.../khl_players.csv`): from Wikipedia,
+  CC BY-SA 4.0;
 - **Dear ImGui**: MIT;
 - **miniz**: MIT;
 - **Archivo** and **Big Shoulders Display** fonts: SIL Open Font License 1.1 (in `nhl/launcher/third_party/`);
@@ -186,5 +224,8 @@ Third-party components keep their own licenses:
 ## Credits
 
 - **sp00nznet (Ned Heller)**: ps3recomp, the toolkit this port is built on.
-- **Puck Peak**: the skip-intro patch (MIT), ported from RPCS3 patch form.
+- **Puck Peak**: the skip-intro patch and the 32-team patch (MIT), ported from RPCS3 patch
+  form (github.com/MatusRiedl/nhl-legacy-pc-online-blueline).
+- Season calendars: the NHL's public schedule API and the AHL's HockeyTech feed
+  (`tools/nhl_t32_schedules.py`, `nhl_t32_ahl_schedules.py`).
 - **RPCS3 team**: the reference emulator and documentation, used throughout to compare behaviour.

@@ -1872,6 +1872,12 @@ static LONG WINAPI vm_commit_veh(EXCEPTION_POINTERS* ep)
 
 extern "C" uint32_t ppu_hle_inject_base;   /* vm.h; set in main() below */
 extern "C" int nhl_skip_intro(void);       /* nhl_hle.cpp, #297 */
+extern "C" void nhl_roster_boot(void);     /* nhl_roster.cpp, #328 */
+extern "C" void nhl_t32_boot(void);        /* nhl_t32.cpp, #329 */
+extern "C" void nhl_stock_names_boot(void); /* nhl_t32.cpp, #331 */
+extern "C" void nhl_more_leagues_boot(void); /* nhl_t32.cpp, #332 */
+extern "C" void nhl_more_teams_boot(void);   /* nhl_t32.cpp, #333 */
+extern "C" void nhl_teampacks_boot(void);    /* nhl_roster.cpp, #333 team packs */
 extern "C" int32_t cellSaveData_set_scratch_region(uint32_t base, uint32_t size);   /* cellSaveData.c */
 extern "C" int32_t cellGame_set_scratch_region(uint32_t base, uint32_t size);       /* cellGame.c */
 
@@ -1990,6 +1996,12 @@ int main(int argc, char** argv)
           if (w == 0x01000000u) vm_write32(0x0220B9DCu, 0);
           printf("[boot] skip intro: %s\n", w == 0x01000000u ? "quick boot" : "unexpected word, left as is");
       } }
+    nhl_t32_boot();      /* [NHL local patch #329] 32 teams (off unless [game] team32) */
+    nhl_stock_names_boot();   /* [NHL local patch #331] stock AHL names (off unless [game] stock_names) */
+    nhl_teampacks_boot();     /* [NHL local patch #333] mods' team packs (USRDIR/teampacks): turn the next two on */
+    nhl_more_leagues_boot();  /* [NHL local patch #332] 5-bit league ids (off unless [game] more_leagues) */
+    nhl_more_teams_boot();    /* [NHL local patch #333] more teams (off unless [game] more_teams or a team pack) */
+    nhl_roster_boot();   /* [NHL local patch #328] more jersey slots + roster resize */
 
     derive_vfs_root(elf);
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
