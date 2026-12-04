@@ -1,0 +1,20 @@
+; Exports of the system version.dll; each one jumps to the real function (see nhlview_leagues.c).
+LIBRARY version
+EXPORTS
+    GetFileVersionInfoA        = pass_GetFileVersionInfoA
+    GetFileVersionInfoByHandle = pass_GetFileVersionInfoByHandle
+    GetFileVersionInfoExA      = pass_GetFileVersionInfoExA
+    GetFileVersionInfoExW      = pass_GetFileVersionInfoExW
+    GetFileVersionInfoSizeA    = pass_GetFileVersionInfoSizeA
+    GetFileVersionInfoSizeExA  = pass_GetFileVersionInfoSizeExA
+    GetFileVersionInfoSizeExW  = pass_GetFileVersionInfoSizeExW
+    GetFileVersionInfoSizeW    = pass_GetFileVersionInfoSizeW
+    GetFileVersionInfoW        = pass_GetFileVersionInfoW
+    VerFindFileA               = pass_VerFindFileA
+    VerFindFileW               = pass_VerFindFileW
+    VerInstallFileA            = pass_VerInstallFileA
+    VerInstallFileW            = pass_VerInstallFileW
+    VerLanguageNameA           = pass_VerLanguageNameA
+    VerLanguageNameW           = pass_VerLanguageNameW
+    VerQueryValueA             = pass_VerQueryValueA
+    VerQueryValueW             = pass_VerQueryValueW
