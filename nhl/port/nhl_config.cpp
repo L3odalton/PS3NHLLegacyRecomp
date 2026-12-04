@@ -161,6 +161,8 @@ void nhl_config_load(const char* config)
             else if (k == "frame_cap") frame_cap30 = e.val == "30";
             else if (k == "edge_native") set_default("NHL_EDGE_NATIVE", e.val);     /* #293 */
             else if (k == "no_crowd") set_default("NHL_NO_CROWD", e.val);           /* #295 */
+            else if (k == "frame_skip") set_default("GCM_FLIP_ON_TICK", e.val);     /* #342: #340 tick-locked flips */
+            else if (k == "frame_pacing") set_default("GCM_FLIP_LOCK", e.val);      /* #350: adaptive 30/20/15 lock (with frame_skip) */
             else if (k == "ice_bounce") set_default("NHL_ICE_BOUNCE", e.val);       /* #298: 0 = no ice light on players */
         } else if (e.sec == "game") {
             if (k == "skip_intro") set_default("NHL_SKIP_INTRO", e.val);            /* #297 */

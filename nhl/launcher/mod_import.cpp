@@ -134,12 +134,15 @@ void scan(const fs::path& root, std::vector<fs::path>& usrdirs, std::vector<fs::
     }
 }
 
-// Which variant a USRDIR is: the folder above it, minus BLUS31540 ("" = the pack root).
+// Which variant a USRDIR is: the folder above it, minus BLUS31540 / BLES02153 (#346; a mod
+// made on a European copy) ("" = the pack root).
 std::string variant_of(const fs::path& usrdir, const fs::path& root)
 {
     std::error_code ec;
     fs::path rel = fs::relative(usrdir.parent_path(), root, ec);
-    while (!rel.empty() && rel != "." && _wcsnicmp(rel.filename().c_str(), L"BLUS31540", 9) == 0) rel = rel.parent_path();
+    while (!rel.empty() && rel != "." && (_wcsnicmp(rel.filename().c_str(), L"BLUS31540", 9) == 0 ||
+                                          _wcsnicmp(rel.filename().c_str(), L"BLES02153", 9) == 0))
+        rel = rel.parent_path();
     if (rel.empty() || rel == ".") return "";
     return narrow(rel.filename().wstring());
 }

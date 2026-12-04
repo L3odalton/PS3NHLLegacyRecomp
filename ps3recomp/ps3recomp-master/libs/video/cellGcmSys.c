@@ -771,6 +771,8 @@ void ppu_gcm_pump(void)
  * instantly it ran at ~164 fps, its vblank-based frame time came out 0, and the
  * game froze on the loading screen. Cleared by each vblank tick. GCM_VSYNC_FLIP=0
  * turns the stall off. */
+volatile int g_ftick_live = -1;   /* [NHL local patch #340] live override of GCM_FLIP_ON_TICK */
+volatile int g_fpace_live = -1;   /* [NHL local patch #350] live override of GCM_FLIP_LOCK (token fpace=) */
 static volatile LONG s_vsync_flip_used = 0;
 static volatile LONG s_vsync_hold = 0;   /* the walker is parked on a held flip */
 /* GCM_STAT=1: once a second, how flips arrive and what the vsync hold did. */
@@ -799,7 +801,156 @@ void cellGcmTickVBlank(void)
     { static int every = 0;
       if (!every) { const char* e = getenv("GCM_FLIP_EVERY"); every = e ? atoi(e) : 1; if (every < 1) every = 1;
                     if (every > 1) fprintf(stderr, "[gcm] #262 one flip per %d vblanks\n", every); }
-      if (every == 1 || (s_vblank_count % (u32)every) == 0) InterlockedExchange(&s_vsync_flip_used, 0); }
+      int allow = (every == 1 || (s_vblank_count % (u32)every) == 0);
+      /* [NHL local patch #340] GCM_FLIP_ON_TICK=<k> (0 = off): tick-locked flips = frame skip
+       * without visual loss. NHL's match renders independently of its main loop: on a slow
+       * CPU the main loop falls to ~5 updates/s (each running ~10 sim steps to catch up)
+       * while the render side still draws 30-60 frames/s of the SAME state (speed6: pres 30,
+       * game 5) -- and those redraws (render thread, RSX ticker, render-side SPU jobs) eat
+       * the CPU the sim needs. With k > 0 the next flip is released only after the main
+       * loop (g_game_ticks, #140 PS3_TICK_LR) has advanced k updates since the last release,
+       * so the render side draws once per update (k = 2: every other update = real skip).
+       * Safety: no gate while the main loop is idle (loading screens: no tick for
+       * GCM_TICK_IDLE_MS, default 500) and never hold longer than GCM_TICK_HOLD_MS (250)
+       * in case the game's main loop ever waits on the render side. */
+      { static int k = -1; static unsigned idle_ms, hold_ms;
+        static long long seen, at_clear; static unsigned long long seen_t, clear_t, log_t;
+        static long n_gated, n_hold, n_rel;
+        if (k < 0) { const char* e = getenv("GCM_FLIP_ON_TICK"); k = e ? atoi(e) : 0; if (k < 0) k = 0;
+                     e = getenv("GCM_TICK_IDLE_MS"); idle_ms = e ? (unsigned)atoi(e) : 500u;
+                     e = getenv("GCM_TICK_HOLD_MS"); hold_ms = e ? (unsigned)atoi(e) : 250u;
+                     if (k) fprintf(stderr, "[gcm] #340 tick-locked flips: one per %d main-loop update(s), idle %u ms, hold max %u ms\n",
+                                    k, idle_ms, hold_ms); }
+        extern volatile int g_ftick_live;   /* NHL_PLACE_FILE token ftick=<k> (boot_main.cpp), -1 = env */
+        const int kk = g_ftick_live >= 0 ? g_ftick_live : k;
+        if (kk) {
+            extern volatile long long g_game_ticks, g_game_steps;
+            /* k >= 2 only while the sim is BEHIND (steps < 57 in the last second; 60 = real time)
+             * and the loop is not flip-coupled: the front end runs one update per flip, so
+             * skipping a flip there stalls the update until the safety hold (smoke x340b: title
+             * at ~4 updates/s with k = 2). A hold release while skipping marks the loop coupled
+             * -> k = 1 for 30 s. k = 1 is always safe: each update releases one flip. */
+            static long long st_prev; static unsigned long long st_t, coupled_until; static int behind;
+            const unsigned long long now = GetTickCount64();
+            if (now - st_t >= 1000) { const long long s = g_game_steps;
+                                      behind = st_t && (s - st_prev) * 1000 < 57 * (long long)(now - st_t);
+                                      st_prev = s; st_t = now; }
+            const int eff = (kk > 1 && behind && now >= coupled_until) ? kk : 1;
+            const long long t = g_game_ticks;
+            if (t != seen) { seen = t; seen_t = now; }
+            const int active = now - seen_t < idle_ms;   /* the main loop is running (not a load) */
+            /* [NHL local patch #350] GCM_FLIP_LOCK (default 1 = on; 0 = off; live token fpace=0/1; ini [video]
+             * frame_pacing): an even frame-rate lock, 30 -> 20 -> 15, replacing #349's game-time
+             * holds (deck23real: holding a release only made the next picture carry more steps,
+             * and one stall locked the match at ~7 fps). Why the plain 30 cap judders on the
+             * Deck in heavy stretches: releases sit on the cap's even-vblank grid, so a picture
+             * that misses its slot waits a whole extra slot -- screen times alternate 33/67 ms
+             * (pace-off: 17-23 pictures/s, steps per picture 2 or 4+, judder 15-20 ms). The game
+             * sizes each update by free pipeline slots (#341 RE), i.e. it expects the steady
+             * cadence of a PS3 at vsync: at a steady 20 it runs 3 steps per picture, every
+             * picture up for 50 ms. Here, while the main loop runs: a release needs d vblanks
+             * since the last one (d = every, 1.5x, 2x every: 2/3/4 at the 30 cap), a new update
+             * (the #340 gate) and the render's flip parked at the gate (so pictures go out on a
+             * vblank tick, not whenever the flip arrives). Adaptive, per 2 s window: more than
+             * 15% of releases late (interval > d) -> next slower level; at a slower level, when
+             * >= 90% of pictures were ready within the faster level's interval for up_wait (4 s,
+             * doubling to 32 s each time a step up fails within 8 s) -> one level faster. The
+             * safety hold (hold_ms) and the idle rule (loads: no lock) are unchanged. */
+            extern volatile int g_fpace_live;
+            static int lock_env = -1, lv0;   /* GCM_FLIP_LOCK_START=0..2: first level (test knob) */
+            if (lock_env < 0) { const char* e = getenv("GCM_FLIP_LOCK"); lock_env = e ? atoi(e) : 1;   /* default on (deck24real) */
+                                e = getenv("GCM_FLIP_LOCK_START"); lv0 = e ? atoi(e) : 0; if (lv0 < 0 || lv0 > 2) lv0 = 0;
+                                if (lock_env) fprintf(stderr, "[gcm] #350 adaptive frame-rate lock on\n"); }
+            const int lock = (g_fpace_live >= 0 ? g_fpace_live : lock_env) && active;
+            static int lv, have_ready; static u32 rel_vbl, ready_vbl;
+            static long w_rel, w_late, w_fast, l_late, l_ihist[4], l_lv_dn, l_lv_up;
+            static unsigned long long w_t, fast_t, up_t, up_wait = 4000;
+            const u32 lvd[3] = { (u32)every, (u32)(every + (every + 1) / 2),
+                                 (u32)(2 * every > every + (every + 1) / 2 ? 2 * every : every + (every + 1) / 2 + 1) };
+            if (!lock) { lv = lv0; have_ready = 0; w_rel = w_late = w_fast = 0; w_t = now; fast_t = 0; }
+            if (lock) {
+                const u32 since = s_vblank_count - rel_vbl;
+                const int upd = t - at_clear >= eff;
+                const int flip_ready = s_vsync_hold || s_vsync_flip_used == 0;
+                if (upd && flip_ready && !have_ready) { have_ready = 1; ready_vbl = s_vblank_count; }
+                allow = 0;
+                if (since >= lvd[lv]) {
+                    if (upd && flip_ready) allow = 1;
+                    else if (now - clear_t < hold_ms) n_gated++;
+                    else { allow = 1; n_hold++;
+                           if (eff > 1 && now - seen_t >= hold_ms / 2) coupled_until = now + 30000; }
+                }
+                if (allow) {
+                    w_rel++;
+                    if (since > lvd[lv]) { w_late++; l_late++; }
+                    if (lv > 0 && have_ready && ready_vbl - rel_vbl <= lvd[lv - 1]) w_fast++;
+                    l_ihist[since >= 5 ? 3 : since <= 2 ? 0 : (int)since - 2]++;
+                    rel_vbl = s_vblank_count; have_ready = 0;
+                }
+                if (now - w_t >= 2000) {
+                    if (w_rel >= 8) {
+                        if (lv < 2 && w_late * 100 > w_rel * 15) {
+                            if (up_t && now - up_t < 8000) up_wait = up_wait * 2 > 32000 ? 32000 : up_wait * 2;
+                            fprintf(stderr, "[flock] %u -> %u vblanks per picture (late %ld of %ld)\n",
+                                    lvd[lv], lvd[lv + 1], w_late, w_rel);
+                            lv++; l_lv_dn++; fast_t = 0;
+                        } else if (lv > 0 && w_fast * 100 >= w_rel * 90) {
+                            if (!fast_t) fast_t = w_t;
+                            if (now - fast_t >= up_wait) {
+                                fprintf(stderr, "[flock] %u -> %u vblanks per picture (ready early %ld of %ld, waited %llu ms)\n",
+                                        lvd[lv], lvd[lv - 1], w_fast, w_rel, up_wait);
+                                lv--; l_lv_up++; up_t = now; fast_t = 0;
+                            }
+                        } else fast_t = 0;
+                    }
+                    w_rel = w_late = w_fast = 0; w_t = now;
+                }
+            } else if (allow && active && t - at_clear < eff) {
+                if (now - clear_t < hold_ms) { allow = 0; n_gated++; }
+                else { n_hold++;                    /* released by the safety hold */
+                       /* the update stalled behind the held flip (none in the last half of the
+                        * hold) = flip-coupled loop; a false alarm only means k = 1 (safe) */
+                       if (eff > 1 && now - seen_t >= hold_ms / 2) coupled_until = now + 30000; }
+            }
+            /* [NHL local patch #349, measurement kept by #350] [fpace] every 10 s while the gate is
+             * on: steps per picture (0/1/2/3/4+), release intervals in vblanks (#350 lock only),
+             * and JUDDER = mean |screen time of a picture - game time to the next picture| (the
+             * next picture's steps / 60 s): 0 = motion advances at an even speed. */
+            { static unsigned long long p_rel_us;
+              static long long p_s_prev; static int p_have;
+              static long p_hist[5], p_err_n; static double p_err_us;
+              const unsigned long long nus = get_timestamp_ns() / 1000ull;
+              if (!active) { p_have = 0; p_rel_us = 0; }
+              if (allow) {
+                  at_clear = t; clear_t = now; n_rel++;
+                  if (active) {
+                      const long long s = g_game_steps;
+                      long long n = p_have ? s - p_s_prev : 0;
+                      if (n < 0) n = 0;
+                      if (p_have && p_rel_us) {
+                          const double d = (double)(nus - p_rel_us) - (double)(n > 8 ? 8 : n) * 16666.7;
+                          p_err_us += d < 0 ? -d : d; p_err_n++;
+                      }
+                      p_hist[n > 4 ? 4 : n]++;
+                      p_s_prev = s; p_rel_us = nus; p_have = 1;
+                  }
+              }
+              if (now - log_t >= 10000 && log_t)
+                  fprintf(stderr, "[fpace] 10s: lock %d at %u vblanks (down %ld up %ld, late %ld), intervals 2:%ld 3:%ld 4:%ld 5+:%ld, "
+                                  "steps per picture 0:%ld 1:%ld 2:%ld 3:%ld 4+:%ld, judder %.1f ms avg (%ld)\n",
+                          lock, lvd[lv], l_lv_dn, l_lv_up, l_late, l_ihist[0], l_ihist[1], l_ihist[2], l_ihist[3],
+                          p_hist[0], p_hist[1], p_hist[2], p_hist[3], p_hist[4],
+                          p_err_n ? p_err_us / p_err_n / 1000.0 : 0.0, p_err_n);
+              if (now - log_t >= 10000) { p_err_n = 0; p_err_us = 0; l_lv_dn = l_lv_up = l_late = 0;
+                                          l_ihist[0] = l_ihist[1] = l_ihist[2] = l_ihist[3] = 0;
+                                          p_hist[0] = p_hist[1] = p_hist[2] = p_hist[3] = p_hist[4] = 0; } }
+            if (now - log_t >= 10000) {
+                if (log_t) fprintf(stderr, "[ftick] 10s: released %ld (by hold %ld) gated vblanks %ld, ticks %lld\n",
+                                   n_rel, n_hold, n_gated, t);
+                log_t = now; n_gated = n_hold = n_rel = 0;
+            }
+        } }
+      if (allow) InterlockedExchange(&s_vsync_flip_used, 0); }
     GCM_PENDING_SET(1);
     static int st = -1; if (st < 0) st = getenv("GCM_STAT") ? 1 : 0;
     if (st && (s_vblank_count % 60u) == 0) {

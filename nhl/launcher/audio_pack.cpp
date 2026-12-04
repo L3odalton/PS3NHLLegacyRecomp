@@ -40,7 +40,9 @@ fs::path user_dir(const fs::path& inst)
 
 fs::path profile_path(const fs::path& inst)
 {
-    return user_dir(inst) / "gamedata" / "dev_hdd0" / "home" / "00000001" / "savedata" / "BLUS315400000" / "SYS-DATA";
+    // #346: BLES021530000 on a PAL install (European disc or update)
+    return user_dir(inst) / "gamedata" / "dev_hdd0" / "home" / "00000001" / "savedata" /
+           widen(save_title_id(inst.wstring()) + "0000") / "SYS-DATA";
 }
 
 fs::path pending_path(const fs::path& inst) { return user_dir(inst) / "audio_pending.bin"; }

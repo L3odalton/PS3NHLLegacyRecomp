@@ -93,6 +93,21 @@ static u32           s_port_setting[CELL_PAD_MAX_PORT_NUM];
 static PadHostState  s_host_state[PAD_MAX_HOST_PORTS];
 /* Per-port "a report has arrived since your last read" flag; see cellPadGetData. */
 static int s_data_fresh[PAD_MAX_HOST_PORTS];
+/* [NHL #343] Press latch, CELL_PAD_CTRL_* bits: every button seen down since
+ * the last packet cellPadGetData handed out for that port. The game reads the
+ * pad once per frame (~33 ms); a quick click on a micro-switch face button
+ * (Flydigi Vader 5S, user report 12-03) can be shorter than that, and plain
+ * level sampling then never sees it. The SDL thread samples every 4 ms and
+ * ORs into its own latch (SdlPad.latched); the merge moves that here. */
+#ifdef _WIN32
+static volatile LONG s_port_latch[PAD_MAX_HOST_PORTS];
+#define PAD_LATCH_OR(i, v)   InterlockedOr(&s_port_latch[i], (LONG)(v))
+#define PAD_LATCH_AND(i, v)  InterlockedAnd(&s_port_latch[i], (LONG)(v))
+#else
+static volatile int s_port_latch[PAD_MAX_HOST_PORTS];
+#define PAD_LATCH_OR(i, v)   __atomic_fetch_or(&s_port_latch[i], (int)(v), __ATOMIC_SEQ_CST)
+#define PAD_LATCH_AND(i, v)  __atomic_fetch_and(&s_port_latch[i], (int)(v), __ATOMIC_SEQ_CST)
+#endif
 
 #if PAD_BACKEND_SDL2
 static SDL_GameController* s_sdl_controllers[PAD_MAX_HOST_PORTS];
@@ -785,6 +800,7 @@ typedef struct {
     SRWLOCK        lock;
     PadHostState   st;
     int            have_data;
+    u16            latched;       /* #343: buttons seen down since the merge took them (under lock) */
     volatile LONG  motor_large, motor_small;
     int            sent_large, sent_small;
     unsigned long long rumble_ms;
@@ -925,6 +941,7 @@ static void sdl_read(SdlPad* p)
     s.press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
     AcquireSRWLockExclusive(&p->lock);
     p->st = s; p->have_data = 1;
+    p->latched |= btns;   /* #343 */
     ReleaseSRWLockExclusive(&p->lock);
 }
 
@@ -1084,13 +1101,14 @@ static void pad_merge_sdl(int* taken)
             printf("[cellPad] %s on port %d\n", p->name, p->port);
             fflush(stdout);
         }
-        AcquireSRWLockShared(&p->lock);
+        AcquireSRWLockExclusive(&p->lock);   /* #343: exclusive, takes the latch */
         if (p->have_data) s_host_state[p->port] = p->st;
         else { memset(&s_host_state[p->port], 0, sizeof(PadHostState));
                s_host_state[p->port].connected = 1;
                s_host_state[p->port].analog_lx = s_host_state[p->port].analog_ly = 128;
                s_host_state[p->port].analog_rx = s_host_state[p->port].analog_ry = 128; }
-        ReleaseSRWLockShared(&p->lock);
+        if (p->latched) { PAD_LATCH_OR(p->port, p->latched); p->latched = 0; }
+        ReleaseSRWLockExclusive(&p->lock);
     }
 }
 
@@ -1459,6 +1477,14 @@ static void pad_poll_backend(void)
 #ifdef _WIN32
     if (!s_host_state[0].connected) pad_poll_keyboard();
 #endif
+    /* #343: what this sweep saw down joins the latch (the XInput / Sony /
+     * keyboard paths are sampled here; SDL pads were also latched every 4 ms
+     * on their own thread). A port with no device drops its latch, so a
+     * re-plugged pad never starts with a phantom press. */
+    for (int _i = 0; _i < PAD_MAX_HOST_PORTS; _i++) {
+        if (!s_host_state[_i].connected) { if (s_port_latch[_i]) PAD_LATCH_AND(_i, 0); }
+        else if (s_host_state[_i].buttons) PAD_LATCH_OR(_i, s_host_state[_i].buttons);
+    }
 }
 
 /* ---------------------------------------------------------------------------
@@ -1531,6 +1557,7 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
     /* Build in a local host struct, then copy to guest memory big-endian. */
     CellPadData _d; CellPadData* data = &_d;
     memset(data, 0, sizeof(CellPadData));
+    u16 latch_used = 0;   /* #343 */
 
     /* Poll fresh state */
     pad_poll_backend();
@@ -1611,6 +1638,11 @@ skip_inject: ;
      * (via sagemono, PR #42) */
     data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] = (u16)(hs->buttons & 0xFF);
     data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] = (u16)((hs->buttons >> 8) & 0xFF);
+    /* #343: a press released before this read still shows in this packet
+     * (cleared at emit once the packet is really handed out, len > 0) */
+    latch_used = (u16)s_port_latch[port_no];
+    data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(latch_used & 0xFF);
+    data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((latch_used >> 8) & 0xFF);
 
     /* PAD_AUTOPRESS: headless bring-up input -- pulse CROSS then START every few
      * seconds of polling so boot screens that wait for input advance without a
@@ -1844,6 +1876,9 @@ emit:
             if (!s_data_fresh[port_no]) data->len = 0;   /* nothing new: end the drain */
             else                        s_data_fresh[port_no] = 0;
         }
+        /* #343: the latched presses went out in a real packet; drop only those
+         * bits (a press latched since keeps waiting for the next packet) */
+        if (latch_used && data->len) PAD_LATCH_AND(port_no, ~(int)latch_used);
     }
     {
         unsigned int ea = (unsigned int)(uintptr_t)data_guest;

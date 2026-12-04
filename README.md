@@ -1,6 +1,7 @@
 # NHL Legacy Native
 
-A native Windows port of **NHL Legacy Edition** (PS3, BLUS31540, update 1.01), built by
+A native Windows port of **NHL Legacy Edition** (PS3, BLUS31540 or the European BLES02153,
+update 1.01), built by
 *static recompilation*: the game's PowerPC (PPU) and SPU code is translated ahead of time
 into C/C++ and compiled into a normal x86-64 executable. It is not an emulator. The game's
 own code runs natively, with Sony's system libraries replaced by host implementations
@@ -28,8 +29,8 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
 ### Playing
 - **Full matches, menus, saves and rosters**, running natively on Windows 10/11 x64.
   Saves load on both PC and Steam Deck.
-- **Steam Deck support** (via Proton). On a Steam Deck OLED a full match runs at about
-  **88% of full speed** with the Low-end preset.
+- **Steam Deck support** (via Proton). On a Steam Deck OLED matches run at **full speed**
+  with the Low-end preset (v1.0.5, Skip repeated frames; about 88% without it).
 - **Movies**: the game's VP6 videos are decoded on the host through an FFmpeg bridge.
 - **Mods and roster packs**: drop a mod's `.zip`, folder or file on the launcher.
   Mods are applied in priority order, so the game's files are never modified.
@@ -54,6 +55,13 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
   over; `PAD_LEGACY=1` forces it. Wine/Proton (Steam Deck) stays on XInput.
 - **Keyboard** (v1.0.3): WASD skates, arrows drive the d-pad, K/L/J/I are the face
   buttons. Keys come from the game window's own messages, not a global key poll.
+- **European copies** (v1.0.5): the European disc (BLES02153) and the European 1.01
+  update are accepted. A European disc or update runs as the PAL edition, which asks for a
+  language on first boot (English and several others), and saves under BLES02153.
+- **Quit prompt** (v1.0.5): Escape, Alt+F4 and the window's X ask before closing the game
+  (contributed by tanji).
+- **Audio follows your output device** (v1.0.5): switching the Windows output (headphones,
+  speakers, a new headset) moves the game's sound without a restart (contributed by tanji).
 
 ### Teams, leagues and rosters (launcher **GAME PATCH** page)
 - **More jersey slots**: rosters hold 1000 jerseys instead of 749. Normal rosters stay normal
@@ -95,6 +103,12 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
 - **Fast player geometry**: a native replacement for the game's SPU "Edge" geometry jobs,
   for 4-core and older CPUs (+14-18% in matches on the Deck).
 - **Frame cap at 30** and **No crowd**, both for slow CPUs.
+- **Skip repeated frames** (v1.0.5, part of the Low-end preset): the GCM flip gate only opens
+  after the game's main loop has produced a new update, so a CPU that is slightly too slow no
+  longer spends its time redrawing the same state. On the Steam Deck this took matches from
+  ~89% to full speed with ~4x the new frames per second. No effect on fast PCs.
+  When the machine cannot hold the cap it locks to a steady lower rate (20, or 15)
+  instead of alternating between them, so motion stays even; it steps back up when there is room.
 
 ### Game options
 - **Skip the intro**: goes straight to the main menu (from Puck Peak's RPCS3 patch). It is
@@ -102,7 +116,7 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
 
 ### Launcher (`NHLLauncher.exe`)
 - **Installer**: takes your disc (`.iso` or extracted folder) and the 1.01 update
-  (`.pkg` or folder), then decrypts the EBOOT, extracts the files and builds the
+  (`.pkg` or folder), US or European, then decrypts the EBOOT, extracts the files and builds the
   first-boot cache. No RPCS3 is needed.
 - **Settings**: every option above. GRAPHICS has the display, performance and quality
   options; GAME PATCH has the changes to the game itself. Settings are saved to
@@ -142,7 +156,8 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
 - Windows 10/11 x64, or Steam Deck / Linux via Proton.
 - A CPU with AVX2 + FMA (x86-64-v3: Intel Haswell or AMD Zen and newer).
 - A GPU with Direct3D 12.
-- Your own copy of NHL Legacy Edition (BLUS31540) and its official 1.01 update.
+- Your own copy of NHL Legacy Edition (US BLUS31540 or European BLES02153) and its
+  official 1.01 update (US or European).
 - `ffmpeg.exe` for the movies. The installer puts its path in `nhl_settings.ini`;
   the default is `ffmpeg\ffmpeg.exe`.
 
@@ -185,7 +200,7 @@ The port was built step by step, and every finding, test run and fix was written
 | File | What it is |
 |---|---|
 | [docs/notes/NEXT_STEPS.md](docs/notes/NEXT_STEPS.md) | The working log: every investigation, test run and result, in order |
-| [docs/notes/LOCAL_PATCHES.md](docs/notes/LOCAL_PATCHES.md) | Every change made to ps3recomp and the lifted code, numbered (#1-#335), with the reason for each |
+| [docs/notes/LOCAL_PATCHES.md](docs/notes/LOCAL_PATCHES.md) | Every change made to ps3recomp and the lifted code, numbered (#1-#350), with the reason for each |
 | [docs/notes/FEASIBILITY.md](docs/notes/FEASIBILITY.md) | The first study of whether a static recomp of this game was possible |
 | [docs/notes/SPU_RECON.md](docs/notes/SPU_RECON.md) | How the game's SPU Job Manager, stage-0 loader and programs are laid out |
 | [docs/notes/RESOLUTION_SCALING_PLAN.md](docs/notes/RESOLUTION_SCALING_PLAN.md) | The design of native-resolution rendering |
@@ -226,6 +241,7 @@ Third-party components keep their own licenses:
 - **sp00nznet (Ned Heller)**: ps3recomp, the toolkit this port is built on.
 - **Puck Peak**: the skip-intro patch and the 32-team patch (MIT), ported from RPCS3 patch
   form (github.com/MatusRiedl/nhl-legacy-pc-online-blueline).
+- **tanji**: the quit confirmation (issue #8, PR #10) and output-device routing (PR #11).
 - Season calendars: the NHL's public schedule API and the AHL's HockeyTech feed
   (`tools/nhl_t32_schedules.py`, `nhl_t32_ahl_schedules.py`).
 - **RPCS3 team**: the reference emulator and documentation, used throughout to compare behaviour.

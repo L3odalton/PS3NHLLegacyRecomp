@@ -28,6 +28,11 @@ namespace {
 // decrypted ELF that NHLLegacy.exe was recompiled from. Any other EBOOT would
 // not match the compiled code.
 constexpr const char* kUpdateEbootSha1 = "5827C87590BC26408B46026D26B7F65179F3C87E";
+// #345: the European 1.01 update (EP0006-BLES02153_00-NHL16PALPATCH001). Its EBOOT.BIN
+// is a different SELF but decrypts to the same ELF (kEbootElfSha1), and its patch.big
+// holds the same 459 entries, so it installs like the US update.
+constexpr const char* kUpdateEbootSha1Eu = "46E0ADEF5BA89A5511D762EED38166EB8F7FEBB5";
+bool is_update_eboot_sha1(const std::string& s) { return s == kUpdateEbootSha1 || s == kUpdateEbootSha1Eu; }
 constexpr const char* kEbootElfSha1 = "C16C614C130FDE0D755BF69BDBA88E01EAA74C90";
 
 // What the game's FileCopier puts in /dev_hdd1/cache/BLUS31540 on first boot.
@@ -128,10 +133,10 @@ std::string check_sfo(const std::vector<uint8_t>& sfo, std::string* info)
     auto kv = sfo_parse(sfo);
     if (kv.empty()) return "PARAM.SFO is unreadable. Is this a decrypted dump?";
     const std::string id = kv["TITLE_ID"];
-    if (id != kTitleId)
+    if (id != kTitleId && id != kTitleIdEu)   // #344: the European disc too
         return "This is " + (kv["TITLE"].empty() ? id : kv["TITLE"] + " (" + id + ")") +
-               ". The port needs NHL Legacy Edition, US disc " + kTitleId + ".";
-    if (info) *info = kv["TITLE"] + " (" + id + "), disc version " + kv["VERSION"];
+               ". The port needs NHL Legacy Edition, US disc " + kTitleId + " or European disc " + kTitleIdEu + ".";
+    if (info) *info = kv["TITLE"] + " (" + id + (id == kTitleIdEu ? ", Europe" : "") + "), disc version " + kv["VERSION"];
     return "";
 }
 
@@ -386,15 +391,16 @@ void step_movies(const fs::path& usrdir, const fs::path& out_dir, InstallProgres
 // The official 1.01 update package (UP0006-BLUS31540_00-NHL16NTSCPATCH01): its
 // files, sizes and SHA-1s, so an update FOLDER (e.g. RPCS3's, often with mods
 // mixed in) can be split into the official update and the player's mod files.
-struct OfficialFile { const char* path; uint64_t size; const char* sha1; };
+// sha1_eu: the European update's file where it differs (#345; same sizes), else null.
+struct OfficialFile { const char* path; uint64_t size; const char* sha1; const char* sha1_eu; };
 const OfficialFile kOfficialUpdate[] = {
-    { "PS3LOGO.DAT", 5120, "033DFC4A2D5646DC02BE118B95E398C3260ACA89" },
-    { "PARAM.SFO", 460, "C3069B6807F0BE5B72B4F02A8C2B66F0E9E46AC4" },
-    { "ICON0.PNG", 32617, "4CB34A2B1F3D8C58B6A46F7DF7098739682BECAD" },
-    { "PIC1.PNG", 2360573, "F42D01523CC8419DCF1388AEB5568C8F7A73A97E" },
-    { "USRDIR/EBOOT.BIN", 36212528, kUpdateEbootSha1 },
-    { "USRDIR/options.viv", 284, "B2FD5927AD73536B9751A1BD22B778D130DE4E91" },
-    { "USRDIR/patch.big", 60596976, "C1CC558DADD7D305F5022C88166C3652F894D58F" },
+    { "PS3LOGO.DAT", 5120, "033DFC4A2D5646DC02BE118B95E398C3260ACA89", nullptr },
+    { "PARAM.SFO", 460, "C3069B6807F0BE5B72B4F02A8C2B66F0E9E46AC4", "370A5F4F3887E72965E7246DB1FECE66AE1F6091" },
+    { "ICON0.PNG", 32617, "4CB34A2B1F3D8C58B6A46F7DF7098739682BECAD", nullptr },
+    { "PIC1.PNG", 2360573, "F42D01523CC8419DCF1388AEB5568C8F7A73A97E", nullptr },
+    { "USRDIR/EBOOT.BIN", 36212528, kUpdateEbootSha1, kUpdateEbootSha1Eu },
+    { "USRDIR/options.viv", 284, "B2FD5927AD73536B9751A1BD22B778D130DE4E91", nullptr },
+    { "USRDIR/patch.big", 60596976, "C1CC558DADD7D305F5022C88166C3652F894D58F", "0F0CA50F733C58817E8032F8AA806A9BA7170B8D" },
 };
 constexpr const char* kImportedMod = "Imported from update folder";
 
@@ -459,7 +465,8 @@ void update_from_folder(const fs::path& src, const fs::path& update, const fs::p
     for (const OfficialFile& f : kOfficialUpdate) {
         const fs::path from = src / fs::path(widen(f.path));
         p.set_label(std::string("Checking the update: ") + f.path);
-        if (!same_size(from, f.size) || sha1_file(from, &p) != f.sha1)
+        std::string h;
+        if (!same_size(from, f.size) || ((h = sha1_file(from, &p)) != f.sha1 && !(f.sha1_eu && h == f.sha1_eu)))
             throw std::runtime_error(std::string("the update folder's ") + f.path +
                                      " is not the official 1.01 file (pick the .pkg instead?)");
         const fs::path to = update / fs::path(widen(f.path));
@@ -496,7 +503,7 @@ void step_update(const InstallConfig& cfg, const fs::path& data, const fs::path&
     if (is_pkg(cfg.update_src)) update_from_pkg(cfg.update_src, update, p);
     else update_from_folder(cfg.update_src, update, mods, p);
     const fs::path eboot = update / "USRDIR" / "EBOOT.BIN";
-    if (sha1_file(eboot, &p) != kUpdateEbootSha1)
+    if (!is_update_eboot_sha1(sha1_file(eboot, &p)))   // US or European 1.01 (#345)
         throw std::runtime_error("the update's EBOOT.BIN is not the 1.01 update this port was built from");
 
     // The decrypted EBOOT (NPDRM SELF -> ELF). --eboot-elf supplies one instead (dev).
@@ -613,7 +620,7 @@ std::string check_update_source(const std::wstring& src, std::string* info)
         kind = "package " + pkg.content_id();
     } else {
         const fs::path p = src;
-        if (!read_file(p / "PARAM.SFO", sfo)) return "This folder has no PARAM.SFO. Pick the BLUS31540 update folder.";
+        if (!read_file(p / "PARAM.SFO", sfo)) return "This folder has no PARAM.SFO. Pick the BLUS31540 or BLES02153 update folder.";
         std::error_code ec;
         if (!fs::exists(p / "USRDIR" / "EBOOT.BIN", ec)) return "The update folder has no USRDIR\\EBOOT.BIN.";
         int extra = 0;
@@ -623,9 +630,11 @@ std::string check_update_source(const std::wstring& src, std::string* info)
         kind = "folder" + (extra > 0 ? ", plus " + std::to_string(extra) + " mod files (they go to the Mods tab)" : std::string());
     }
     auto kv = sfo_parse(sfo);
-    if (kv["TITLE_ID"] != kTitleId) return "This is not an NHL Legacy Edition (BLUS31540) update.";
+    // #345: the US or the European 1.01 update (same code once decrypted), with either disc
+    if (kv["TITLE_ID"] != kTitleId && kv["TITLE_ID"] != kTitleIdEu)
+        return "This is not an NHL Legacy Edition update (BLUS31540 or BLES02153).";
     if (kv["APP_VER"] != "01.01") return "This is update version " + kv["APP_VER"] + "; the port needs 01.01.";
-    if (info) *info = "Update " + kv["APP_VER"] + " (" + kv["TITLE_ID"] + "), " + kind;
+    if (info) *info = "Update " + kv["APP_VER"] + " (" + kv["TITLE_ID"] + (kv["TITLE_ID"] == kTitleIdEu ? ", Europe" : "") + "), " + kind;
     return "";
 }
 
@@ -768,8 +777,22 @@ std::string compose_hdd0(const std::wstring& install_dir, std::string* summary)
     return "";
 }
 
+std::string save_title_id(const std::wstring& install_dir)
+{
+    const fs::path inst = install_dir;
+    Ini ini;
+    ini.load((inst / "nhl_settings.ini").wstring());
+    fs::path disc = widen(ini.get("paths", "disc", "game"));
+    if (disc.is_relative()) disc = inst / disc;
+    for (const fs::path& sfo_file : { disc / "PS3_GAME" / "PARAM.SFO", inst / "data" / "update" / "PARAM.SFO" }) {
+        std::vector<uint8_t> sfo;
+        if (read_file(sfo_file, sfo) && sfo_parse(sfo)["TITLE_ID"] == kTitleIdEu) return kTitleIdEu;
+    }
+    return kTitleId;
+}
+
 // ---- rosters (#257) ------------------------------------------------------------
-// NHL keeps rosters as saves BLUS3154002xx (DETAIL "Rosters", SUB_TITLE = the roster's
+// NHL keeps rosters as saves BLUS3154002xx (BLES0215302xx on a PAL install, #346) (DETAIL "Rosters", SUB_TITLE = the roster's
 // name, one SYS-DATA) and auto-loads one at boot, right after the profile (RPCS3 log:
 // ListAutoLoad prefix "BLUS3154002"). A mod's roster is that SYS-DATA, as RPCS3 / save
 // tools export it, in mods\<name>\roster\. Switching moves the roster saves now in the
@@ -825,23 +848,26 @@ bool write_text(const fs::path& f, const std::string& s)
 
 std::wstring roster_key(const std::string& src) { return src.empty() ? L"_own" : L"mod-" + widen(src); }
 
-// Builds savedata\BLUS315400200 from mods\<mod>\roster: SYS-DATA, a PARAM.SFO like the
-// game writes (ps3_psf_build), the mod's ICON0.PNG or the profile save's.
-std::string build_roster_save(const fs::path& mod_roster, const fs::path& save, const std::string& name)
+// Builds savedata\<title>0200 from mods\<mod>\roster: SYS-DATA, a PARAM.SFO like the
+// game writes (ps3_psf_build), the mod's ICON0.PNG or the profile save's. title =
+// save_title_id (#346): BLUS31540, or BLES02153 on a PAL install.
+std::string build_roster_save(const fs::path& mod_roster, const fs::path& save, const std::string& name,
+                              const std::string& title)
 {
     std::error_code ec;
-    const fs::path dir = save / L"BLUS315400200";
+    const std::string dir_name = title + "0200";
+    const fs::path dir = save / widen(dir_name);
     fs::create_directories(dir, ec);
     if (!CopyFileW((mod_roster / L"SYS-DATA").c_str(), (dir / L"SYS-DATA").c_str(), FALSE))
         return "cannot copy the roster's SYS-DATA";
     uint8_t sfo[4096];
-    const size_t n = ps3_psf_build(sfo, sizeof sfo, "BLUS315400200", "NHL\xC2\xAE Legacy Edition", name.c_str(),
-                                   "Rosters", 0, "000");
+    const char* game = title == kTitleIdEu ? "NHL\xE2\x84\xA2 Legacy" : "NHL\xC2\xAE Legacy Edition";   // the disc's TITLE
+    const size_t n = ps3_psf_build(sfo, sizeof sfo, dir_name.c_str(), game, name.c_str(), "Rosters", 0, "000");
     FILE* fp = n ? _wfopen((dir / L"PARAM.SFO").c_str(), L"wb") : nullptr;
     if (!fp) return "cannot write the roster's PARAM.SFO";
     fwrite(sfo, 1, n, fp);
     fclose(fp);
-    for (const fs::path& icon : { mod_roster / L"ICON0.PNG", save / L"BLUS315400000" / L"ICON0.PNG" })
+    for (const fs::path& icon : { mod_roster / L"ICON0.PNG", save / widen(title + "0000") / L"ICON0.PNG" })
         if (fs::is_regular_file(icon, ec)) { CopyFileW(icon.c_str(), (dir / L"ICON0.PNG").c_str(), FALSE); break; }
     return "";
 }
@@ -854,6 +880,8 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary)
     std::error_code ec;
     fs::create_directories(save, ec);
     fs::create_directories(stash, ec);
+    const std::string title = save_title_id(install_dir);              // #346
+    const std::wstring roster_prefix = widen(title + "02"), mod_save = widen(title + "0200");
 
     std::string want = active_roster(install_dir);
     const fs::path mod_roster = inst / "mods" / fs::path(widen(want)) / "roster";
@@ -866,8 +894,8 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary)
     const std::string cur = read_text(stash / "active.txt");
     if (cur == want) {
         if (want.empty() || read_text(stash / "active-src.txt") == want_src) return "";
-        fs::remove_all(save / L"BLUS315400200", ec);
-        if (std::string e = build_roster_save(mod_roster, save, want); !e.empty()) return e;
+        fs::remove_all(save / mod_save, ec);
+        if (std::string e = build_roster_save(mod_roster, save, want, title); !e.empty()) return e;
         write_text(stash / "active-src.txt", want_src);
         if (summary) *summary = "roster '" + want + "' updated from the mod";
         return "";
@@ -879,7 +907,7 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary)
     fs::create_directories(out, ec);
     for (auto it = fs::directory_iterator(save, ec); it != fs::directory_iterator(); it.increment(ec)) {
         const std::wstring n = it->path().filename().wstring();
-        if (!it->is_directory(ec) || n.rfind(L"BLUS3154002", 0) != 0) continue;
+        if (!it->is_directory(ec) || n.rfind(roster_prefix, 0) != 0) continue;
         fs::rename(it->path(), out / n, ec);
         if (ec) return "cannot move roster save " + narrow(n) + " (is the game still running?)";
     }
@@ -894,7 +922,7 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary)
         fs::remove_all(in, ec);
     } else if (!want.empty()) {
         if (fs::exists(in, ec)) fs::rename(in, fs::path(in.wstring() + L".old-" + std::to_wstring(GetTickCount64())), ec);
-        if (std::string e = build_roster_save(mod_roster, save, want); !e.empty()) return e;
+        if (std::string e = build_roster_save(mod_roster, save, want, title); !e.empty()) return e;
     }
     write_text(stash / "active.txt", want);
     write_text(stash / "active-src.txt", want_src);

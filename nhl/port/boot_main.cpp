@@ -59,6 +59,8 @@ extern const char* ppu_vfs_root;   /* host dir that PS3 mount points map into */
 extern int     g_sys_process_exit_called;
 extern int32_t g_sys_process_exit_code;
 void     cellGame_init_from_paramsfo(const char* sfo_path);  /* libs/system/cellGame.c */
+void        cellGame_set_title_id(const char* title_id);     /* libs/system/cellGame.c (#344) */
+const char* cellGame_get_title_id(void);
 void     cellfs_add_path_mapping(const char* ps3_prefix, const char* host_path);  /* NHL: libs/filesystem/cellFs.c */
 /* Optional hook: load real system PRX modules (libsre = cellSpurs/cellSync) into
  * guest RAM and register their exports. Weak default is a no-op; a title that
@@ -1271,6 +1273,8 @@ extern "C" int g_dma_stat;
 extern "C" long long g_chan_n[5], g_chan_tsc[5], g_chan_bytes[5];
 extern "C" volatile int g_coh_fast;
 extern "C" volatile int g_cmdscan_live, g_dma_live;
+extern "C" volatile int g_ftick_live;   /* cellGcmSys.c, #340 */
+extern "C" volatile int g_fpace_live;   /* cellGcmSys.c, #350 lock */
 extern "C" void spu_lock_sites_report(uintptr_t exe_base, int secs);
 extern "C" void spu_atom_report(int secs);
 extern "C" void spu_coh_lines_report(int secs);
@@ -1305,7 +1309,9 @@ static DWORD WINAPI place_thread(LPVOID)
             if (strstr(line, "usleep=")) g_usleep_block = strstr(line, "usleep=1") != NULL;   /* sys_timer.c */
             g_coh_fast = strstr(line, "cohfast=1") != NULL;   /* spu_coherency.c, #274 */
             { const char* p = strstr(line, "cmdscan="); g_cmdscan_live = p ? atoi(p + 8) : -1;     /* nhl_cmdscan.c, #307 */
-              p = strstr(line, "dmaloop="); g_dma_live = p ? atoi(p + 8) : -1; }                   /* nhl_cmdscan.c, #309 */
+              p = strstr(line, "dmaloop="); g_dma_live = p ? atoi(p + 8) : -1;                     /* nhl_cmdscan.c, #309 */
+              p = strstr(line, "ftick=");   g_ftick_live = p ? atoi(p + 6) : -1;                   /* cellGcmSys.c, #340 */
+              p = strstr(line, "fpace=");   g_fpace_live = p ? atoi(p + 6) : -1; }                 /* cellGcmSys.c, #350 lock */
             { const char* p = strstr(line, "polln=");  g_spu_poll_n  = p ? (unsigned)atoi(p + 6) : 64;      /* spu_channels.c */
               p = strstr(line, "pollus=");             g_spu_poll_us = p ? (unsigned)atoi(p + 7) : 100; }
             if (strcmp(line, seen)) fprintf(stderr, "[PLACE] t=%.0fs %s", (ps3_qpc_us() - s_hz_t0) / 1e6, line);
@@ -2036,6 +2042,18 @@ int main(int argc, char** argv)
         if (!found)
             snprintf(sfo, sizeof sfo, "%s/PS3_GAME/PARAM.SFO", ppu_vfs_root);
         cellGame_init_from_paramsfo(sfo);
+        /* [NHL local patch #344] European disc (BLES02153): its game files equal the US
+         * disc's apart from two logo / intro movies and icedata.bin, and the code that
+         * runs is the 1.01 ELF (the same for both regions), whose game data lives under
+         * BootCheck's id: update and mods in /dev_hdd0/game/BLUS31540, the
+         * /dev_hdd1/cache/BLUS31540 cache. So the EU disc's title id is reported as the
+         * US one. SAVE names are the game's own choice (#346): it runs as the PAL edition
+         * and saves as BLES02153xxxx when sku/eu.ini exists (European disc or update). */
+        { const char* id = cellGame_get_title_id();
+          if (id && strcmp(id, "BLES02153") == 0) {
+              cellGame_set_title_id("BLUS31540");
+              printf("[boot] European disc BLES02153: running as BLUS31540 (#344)\n");
+          } }
     }
 
     /* NHL: cellFs keeps its own mount table (default ./gamedata/...). Point it

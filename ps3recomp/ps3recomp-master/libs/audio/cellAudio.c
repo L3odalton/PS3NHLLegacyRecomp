@@ -53,6 +53,7 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
   #include <mmdeviceapi.h>
   #include <audioclient.h>
   #include <process.h>
+  #include "wasapi_default_client.h"   /* #348 (PR #11) */
 
   /* Define WASAPI COM GUIDs (avoids needing uuid.lib linkage for these) */
   #ifdef __cplusplus
@@ -234,22 +235,18 @@ static IAudioRenderClient*  s_wasapi_render = NULL;
 static HANDLE               s_wasapi_event  = NULL;
 static UINT32               s_wasapi_buf_frames = 0;
 
-static int audio_backend_init(void)
+static void audio_backend_shutdown(void);
+
+/* The endpoint that is the default right now (the only way before #348): the
+ * stream stays on that device even when Windows switches outputs. */
+static HRESULT wasapi_activate_endpoint_client(IAudioClient** out)
 {
-    HRESULT hr;
-
-    hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    if (FAILED(hr) && hr != S_FALSE && hr != RPC_E_CHANGED_MODE) {
-        printf("[cellAudio] CoInitializeEx failed: 0x%08lX\n", hr);
-        return -1;
-    }
-
     IMMDeviceEnumerator* enumerator = NULL;
-    hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
-                          &IID_IMMDeviceEnumerator, (void**)&enumerator);
+    HRESULT hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
+                                  &IID_IMMDeviceEnumerator, (void**)&enumerator);
     if (FAILED(hr)) {
         printf("[cellAudio] Failed to create device enumerator: 0x%08lX\n", hr);
-        return -1;
+        return hr;
     }
 
     IMMDevice* device = NULL;
@@ -258,15 +255,35 @@ static int audio_backend_init(void)
     enumerator->lpVtbl->Release(enumerator);
     if (FAILED(hr)) {
         printf("[cellAudio] Failed to get default audio endpoint: 0x%08lX\n", hr);
-        return -1;
+        return hr;
     }
 
     hr = device->lpVtbl->Activate(device, &IID_IAudioClient, CLSCTX_ALL,
-                                   NULL, (void**)&s_wasapi_client);
+                                   NULL, (void**)out);
     device->lpVtbl->Release(device);
-    if (FAILED(hr)) {
+    if (FAILED(hr))
         printf("[cellAudio] Failed to activate audio client: 0x%08lX\n", hr);
-        return -1;
+    return hr;
+}
+
+/* [NHL local patch #348, from tanji's PR #11] routed = 1: the virtual default
+ * render device, which Windows moves to whatever output is the default
+ * (switching outputs in Windows, unplugging a headset) -- before, the game stayed
+ * on the startup endpoint, silent once it went away, until a restart. Runs on the
+ * mix thread, which owns every WASAPI interface (create, use, release). */
+static int audio_backend_open(int routed)
+{
+    HRESULT hr;
+
+    if (routed) {
+        hr = wasapi_activate_default_client(&s_wasapi_client, 5000);
+        if (FAILED(hr)) {
+            printf("[cellAudio] Routed default device unavailable: 0x%08lX\n", hr);
+            return -1;
+        }
+    } else {
+        hr = wasapi_activate_endpoint_client(&s_wasapi_client);
+        if (FAILED(hr)) return -1;
     }
 
     WAVEFORMATEX wfx;
@@ -323,10 +340,7 @@ static int audio_backend_init(void)
             buf_duration, 0, &wfx, NULL);
         if (FAILED(hr)) {
             printf("[cellAudio] WASAPI Initialize failed: 0x%08lX\n", hr);
-            s_wasapi_client->lpVtbl->Release(s_wasapi_client);
-            s_wasapi_client = NULL;
-            CloseHandle(s_wasapi_event);
-            s_wasapi_event = NULL;
+            audio_backend_shutdown();
             return -1;
         }
         CloseHandle(s_wasapi_event);
@@ -341,13 +355,28 @@ static int audio_backend_init(void)
         s_wasapi_client, &IID_IAudioRenderClient, (void**)&s_wasapi_render);
     if (FAILED(hr)) {
         printf("[cellAudio] Failed to get render client: 0x%08lX\n", hr);
-        s_wasapi_client->lpVtbl->Release(s_wasapi_client);
-        s_wasapi_client = NULL;
+        audio_backend_shutdown();
         return -1;
     }
 
     s_wasapi_client->lpVtbl->Start(s_wasapi_client);
     return 0;
+}
+
+/* #348: the routed device first; if Windows cannot give one (older Windows 10,
+ * a Wine without it) or it refuses every format, the current endpoint as before,
+ * so a setup that had sound keeps it. PS3_AUDIO_FIXED_DEVICE=1 skips routing. */
+static int audio_backend_init(void)
+{
+    const char* fixed = getenv("PS3_AUDIO_FIXED_DEVICE");
+    if (!(fixed && *fixed && *fixed != '0')) {
+        if (audio_backend_open(1) == 0) {
+            printf("[cellAudio] Output follows the Windows default device (#348)\n");
+            return 0;
+        }
+        printf("[cellAudio] Falling back to the current default endpoint\n");
+    }
+    return audio_backend_open(0);
 }
 
 static void audio_backend_shutdown(void)
@@ -567,6 +596,15 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
     (void)arg;
     printf("[cellAudio] Mixing thread started\n");
 
+#if AUDIO_BACKEND_WASAPI
+    /* #348: create, use and release the WASAPI interfaces on this MTA thread. */
+    HRESULT audio_com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (FAILED(audio_com))
+        printf("[cellAudio] CoInitializeEx failed: 0x%08lX\n", audio_com);
+    if (FAILED(audio_com) || audio_backend_init() < 0)
+        printf("[cellAudio] WARNING: Audio backend init failed, continuing silently\n");
+#endif
+
     /* Pace to the device clock. The PS3 consumes one block every 5.33 ms;
      * the old Sleep(2)/Sleep(5) loop keyed on a queue depth the 1056-frame
      * WASAPI buffer can never reach, so it mixed ~225 blocks/s and the device
@@ -651,6 +689,10 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
         audio_notify_event_queues();
     }
 
+#if AUDIO_BACKEND_WASAPI
+    audio_backend_shutdown();   /* #348: on the thread that created it */
+    if (SUCCEEDED(audio_com)) CoUninitialize();
+#endif
     printf("[cellAudio] Mixing thread stopped\n");
     return 0;
 }
@@ -704,7 +746,9 @@ static void audio_stop_mix_thread(void)
     s_mix_thread_running = 0;
 #ifdef _WIN32
     if (s_mix_thread) {
-        WaitForSingleObject(s_mix_thread, 2000);
+        /* #348: join before releasing shared state; the thread now owns the
+         * device and may be inside activation (bounded at 5 s). */
+        WaitForSingleObject(s_mix_thread, INFINITE);
         CloseHandle(s_mix_thread);
         s_mix_thread = NULL;
     }
@@ -745,10 +789,12 @@ s32 cellAudioInit(void)
     memset(s_notify_queues, 0, sizeof(s_notify_queues));
     mutex_init(&s_audio_mutex);
 
+#if !AUDIO_BACKEND_WASAPI   /* #348: WASAPI opens on the mix thread */
     if (audio_backend_init() < 0) {
         printf("[cellAudio] WARNING: Audio backend init failed, continuing silently\n");
         /* Don't fail -- games should still run without audio */
     }
+#endif
 
 
 #ifdef _WIN32
@@ -776,7 +822,9 @@ s32 cellAudioQuit(void)
         return CELL_AUDIO_ERROR_NOT_INIT;
 
     audio_stop_mix_thread();
+#if !AUDIO_BACKEND_WASAPI   /* #348: the mix thread released it */
     audio_backend_shutdown();
+#endif
 
     /* Port buffers live in the guest vm_base arena (bump-allocated, not host
      * malloc) -- just drop the references; never free() them. */

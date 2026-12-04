@@ -47,8 +47,9 @@ tools\devenv.cmd cmake --build nhl\build_launcher
 ```
 
 1. Run `nhl\build_launcher\NHLLauncher.exe` and point it at:
-   - your disc (`.iso` or a folder holding `PS3_GAME`);
-   - the official 1.01 update (`.pkg` or a folder).
+   - your disc (`.iso` or a folder holding `PS3_GAME`): US BLUS31540 or European BLES02153;
+   - the official 1.01 update (`.pkg` or a folder), US or European. Both decrypt to the same
+     1.01 EBOOT, so either update works with either disc.
 2. When it finishes, the install folder holds `data\eboot.elf` (the decrypted 1.01 EBOOT)
    and the game files laid out for the native exe.
 3. Copy `NHLLegacy.exe` (from stage 3) into the install folder, beside `NHLLauncher.exe`.

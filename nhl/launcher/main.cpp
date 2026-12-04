@@ -232,6 +232,7 @@ struct App {
     bool cap30 = false;       // [video] frame_cap = 30 (#267)
     bool edge_native = false; // [video] edge_native = 1 (#293)
     bool no_crowd = false;    // [video] no_crowd = 2 (#295)
+    bool frame_skip = false;  // [video] frame_skip = 1 (#342 -> GCM_FLIP_ON_TICK, #340)
     bool ice_bounce = true;   // [video] ice_bounce = 0 turns it off (#298)
     bool skip_intro = false;  // [game] skip_intro = 1 (#297)
     bool jersey_cap = true;   // [game] jersey_cap = 1 (#328, default on)
@@ -352,6 +353,7 @@ struct App {
         cap30 = ini.get("video", "frame_cap", "0") == "30";
         edge_native = ini.get("video", "edge_native", "0") == "1";
         no_crowd = ini.get("video", "no_crowd", "0") != "0";
+        frame_skip = ini.get("video", "frame_skip", "0") == "1";
         ice_bounce = ini.get("video", "ice_bounce", "1") != "0";
         skip_intro = ini.get("game", "skip_intro", "0") == "1";
         jersey_cap = ini.get("game", "jersey_cap", "1") != "0";
@@ -392,6 +394,7 @@ struct App {
         ini.set("video", "frame_cap", cap30 ? "30" : "0");
         ini.set("video", "edge_native", edge_native ? "1" : "0");
         ini.set("video", "no_crowd", no_crowd ? "2" : "0");
+        ini.set("video", "frame_skip", frame_skip ? "1" : "0");
         ini.set("video", "ice_bounce", ice_bounce ? "1" : "0");
         ini.set("game", "skip_intro", skip_intro ? "1" : "0");
         ini.set("game", "jersey_cap", jersey_cap ? "1" : "0");
@@ -412,18 +415,19 @@ struct App {
     void preset_low()
     {
         cap30 = true; hz60 = false; rscale = 1; shadow = 0; fx = 0;
-        msaa = 0; aniso = 0; edge_native = true;
+        msaa = 0; aniso = 0; edge_native = true; frame_skip = true;
     }
     void preset_default()
     {
         cap30 = false; hz60 = false; rscale = 0; shadow = 1; fx = 2;
-        msaa = 2; aniso = 4; edge_native = false; no_crowd = false;
+        msaa = 2; aniso = 4; edge_native = false; no_crowd = false; frame_skip = false;
     }
     const char* preset_name() const
     {
-        if (!cap30 && !hz60 && rscale == 0 && shadow == 1 && fx == 2 && msaa == 2 && aniso == 4 && !edge_native && !no_crowd)
+        if (!cap30 && !hz60 && rscale == 0 && shadow == 1 && fx == 2 && msaa == 2 && aniso == 4 && !edge_native && !no_crowd
+            && !frame_skip)
             return "Default quality";
-        if (cap30 && !hz60 && rscale == 1 && shadow == 0 && fx == 0 && msaa == 0 && aniso == 0 && edge_native)
+        if (cap30 && !hz60 && rscale == 1 && shadow == 0 && fx == 0 && msaa == 0 && aniso == 0 && edge_native && frame_skip)
             return "Low-end PC";
         return "Custom";
     }
@@ -684,7 +688,7 @@ void source_row(App& app, const char* id, char* buf, size_t cap, bool is_game, f
     ImGui::SameLine(0, gapw);
     if (ui::button("Folder...", ImVec2(bw, h))) {
         std::wstring p = pick(true, is_game ? L"Choose the folder that contains PS3_GAME"
-                                            : L"Choose the BLUS31540 update folder", nullptr, nullptr);
+                                            : L"Choose the BLUS31540 or BLES02153 update folder", nullptr, nullptr);
         if (!p.empty()) strncpy(buf, narrow(p).c_str(), cap - 1);
     }
     ImGui::PopID();
@@ -721,7 +725,7 @@ void draw_setup(App& app, float W)
 
     ui::begin_card(cw);
     step_title(1, "YOUR GAME", app.game_err.empty());
-    ui::para(ui::F.body, 16, ui::kDim, "Your own NHL Legacy Edition disc (US, BLUS31540): a decrypted ISO or an extracted folder.", inner);
+    ui::para(ui::F.body, 16, ui::kDim, "Your own NHL Legacy Edition disc (US BLUS31540 or Europe BLES02153): a decrypted ISO or an extracted folder.", inner);
     ui::gap(4);
     source_row(app, "game", app.game, sizeof app.game, true, inner);
     ui::gap(2);
@@ -732,8 +736,9 @@ void draw_setup(App& app, float W)
     ui::begin_card(cw);
     step_title(2, "UPDATE 1.01", app.update_err.empty());
     ui::para(ui::F.body, 16, ui::kDim,
-             "The update package (UP0006-BLUS31540_00-NHL16NTSCPATCH01...pkg), or an installed update folder such as "
-             "RPCS3's dev_hdd0\\game\\BLUS31540 (mod files in it move to the Mods page).", inner);
+             "The update package (US UP0006-BLUS31540_00-NHL16NTSCPATCH01...pkg or Europe "
+             "EP0006-BLES02153_00-NHL16PALPATCH001...pkg), or an installed update folder such as RPCS3's "
+             "dev_hdd0\\game\\BLUS31540 or BLES02153 (mod files in it move to the Mods page). Either update works with either disc.", inner);
     ui::gap(4);
     source_row(app, "update", app.update, sizeof app.update, false, inner);
     ui::gap(2);
@@ -892,7 +897,8 @@ void draw_graphics(App& app, float cw)
     ImGui::SameLine(0, px(14));
     if (ui::tile("Low-end PC", "30 fps, 720p, the lightest load", strcmp(app.preset_name(), "Low-end PC") == 0,
                  ImVec2(tw, px(84)),
-                 "30 fps cap, 720p, PS3 shadows and effects, no MSAA or anisotropic filtering, fast player geometry. "
+                 "30 fps cap, 720p, PS3 shadows and effects, no MSAA or anisotropic filtering, fast player geometry, "
+                 "skip repeated frames. "
                  "If a weak GPU still struggles, try 480p or 360p under Render resolution.")) { app.preset_low(); changed = true; }
 
     ui::section("DISPLAY");
@@ -916,6 +922,10 @@ void draw_graphics(App& app, float cw)
                               "For slow CPUs. Removes the fans and their seats from the arena for more speed in "
                               "matches, and most of all in the crowd shots before a game. The stands look empty. "
                               "Applies when you press PLAY.", cw);
+    changed |= ui::toggle_row("Skip repeated frames", &app.frame_skip,
+                              "For CPUs that are a little too slow (Steam Deck). The game only draws a frame when it has "
+                              "something new to show, so matches that ran slightly slow reach full speed and look "
+                              "smoother. No effect on fast PCs. Applies when you press PLAY.", cw);
 
     ui::section("QUALITY");
     static const std::vector<const char*> scale = labels_of(kScale), shadow = labels_of(kShadow), fx = labels_of(kFx),

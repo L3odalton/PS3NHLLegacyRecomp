@@ -22,6 +22,17 @@
 #include <vector>
 
 constexpr const char* kTitleId = "BLUS31540";
+// #344: the European disc. Its game files equal the US disc's except two logo / intro
+// movies and icedata.bin (one byte), so it is accepted as the disc source. The code
+// is still the 1.01 update's: the install and the game keep using kTitleId. The European
+// 1.01 update is accepted too (#345): it decrypts to the same ELF.
+constexpr const char* kTitleIdEu = "BLES02153";
+// #346: the title the game names its SAVES after. The one 1.01 ELF runs as the PAL edition
+// (func_00774C7C) when the file sku/eu.ini exists -- European data has it (boot.big and
+// patch.big), US data has sku/na.ini -- so an install whose disc OR update is European saves
+// as BLES02153xxxx. Game data stays under kTitleId (#344). Read from the install's disc and
+// data\update PARAM.SFOs; kTitleId when neither can be read.
+std::string save_title_id(const std::wstring& install_dir);
 
 struct InstallConfig {
     std::wstring install_dir;
