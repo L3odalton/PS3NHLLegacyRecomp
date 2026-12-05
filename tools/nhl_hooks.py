@@ -1,4 +1,4 @@
-﻿"""Re-applies the port's hand hooks to freshly lifted code in nhl/port/recompiled.
+"""Re-applies the port's hand hooks to freshly lifted code in nhl/port/recompiled.
 
 A relift (ppu_lifter.py) regenerates every ppu_recomp_*.cpp and drops anything added by hand.
 This script puts the hooks the port depends on back, anchored on function/label names (which
@@ -134,6 +134,23 @@ HOOKS = [
              "        if (nhl_skip_intro()) goto loc_00FB4858;   /* [NHL-SKIPINTRO] hand-added: FlowBoot::Start's beq at 0x00FB4834 always taken (step 2, no autosave notice), Puck Peak's intro skip, LOCAL_PATCHES #297 */"),
         ],
     },
+]
+
+# League set-up trace (nhl_league_setup_trace.cpp, off unless NHL_LEAGUE_SETUP_TRACE=1): the state write, the two
+# offline set-up functions, the online one and the date builder. Read only.
+HOOKS += [
+    {
+        "name": "LEAGUETRACE-%d" % which,
+        "marker": "[NHL-LEAGUETRACE]",
+        "func": "void %s(ppu_context* ctx) {" % func,
+        "before_func": 'extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which);   /* [NHL-LEAGUETRACE] */',
+        "edits": [
+            ("void %s(ppu_context* ctx) {" % func,
+             "        nhl_league_setup_trace(ctx, %d);   /* [NHL-LEAGUETRACE] hand-added: diagnostics, off unless NHL_LEAGUE_SETUP_TRACE=1 */" % which),
+        ],
+    }
+    for which, func in ((1, "func_0022BA9C"), (2, "func_0027C08C"), (3, "func_00288A18"),
+                        (4, "func_002C6530"), (5, "func_007336E8"))
 ]
 
 
