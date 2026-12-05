@@ -164,6 +164,8 @@ void nhl_config_load(const char* config)
             else if (k == "frame_skip") set_default("GCM_FLIP_ON_TICK", e.val);     /* #342: #340 tick-locked flips */
             else if (k == "frame_pacing") set_default("GCM_FLIP_LOCK", e.val);      /* #350: adaptive 30/20/15 lock (with frame_skip) */
             else if (k == "ice_bounce") set_default("NHL_ICE_BOUNCE", e.val);       /* #298: 0 = no ice light on players */
+        } else if (e.sec == "online") {
+            if (k == "ca") set_default("NHL_ONLINE_CA", e.val);   /* nhl_online.cpp: self-hosted server's authority */
         } else if (e.sec == "game") {
             if (k == "skip_intro") set_default("NHL_SKIP_INTRO", e.val);            /* #297 */
             else if (k == "jersey_cap") set_default("NHL_JERSEY_CAP", e.val);       /* #328 */

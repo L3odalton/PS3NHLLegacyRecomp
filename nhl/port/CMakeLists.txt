@@ -197,6 +197,7 @@ add_executable(${PROJECT_NAME}
     nhl_t32.cpp     # NHL: 32 teams (Puck Peak's patch): boot words + fitted league files (#329)
     nhl_t32_funcs.cpp  # NHL: the 32-team copies of the functions it changes (generated, #329)
     nhl_t32_roster.cpp # NHL: the season switch: rosters made 32-team for a season as they load (#330)
+    nhl_online.cpp     # NHL: trust a self-hosted online server (NHL_ONLINE_CA)
     nhl_groups.cpp     # NHL: Season groups (conferences / divisions) for pack leagues (#335)
     nhl_edge.c      # NHL: Edge Geometry job recon (#268)
     nhl_edge_native.c  # NHL: native Edge decompress + skin + compress (#292)
