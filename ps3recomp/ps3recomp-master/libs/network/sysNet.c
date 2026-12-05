@@ -506,6 +506,39 @@ int32_t sys_net_bnet_accept(int32_t s, sys_net_sockaddr* addr, uint32_t* addrlen
     return slot;
 }
 
+/* PS3_NET_REDIRECT=<ipv4>: point a title at a replacement server. Every host
+ * name resolves to that address without a DNS query, and traffic to a public
+ * address goes there instead (same port). LAN, loopback and multicast
+ * destinations are left alone. Unset: no change in behaviour. */
+static int net_redirect(struct in_addr* out)
+{
+    static int state = -1;
+    static struct in_addr target;
+    if (state < 0) {
+        const char* v = getenv("PS3_NET_REDIRECT");
+        state = (v && inet_pton(AF_INET, v, &target) == 1) ? 1 : 0;
+        if (state) printf("[sys_net] PS3_NET_REDIRECT: public destinations -> %s\n", v);
+    }
+    if (state && out) *out = target;
+    return state;
+}
+
+static void redirect_public(struct sockaddr_in* a)
+{
+    struct in_addr target;
+    if (!net_redirect(&target)) return;
+    const uint32_t ip = ntohl(a->sin_addr.s_addr);
+    const uint32_t b0 = ip >> 24, b1 = (ip >> 16) & 0xFF;
+    if (ip == 0 || b0 == 10 || b0 == 127 || b0 >= 224 ||
+        (b0 == 172 && b1 >= 16 && b1 <= 31) || (b0 == 192 && b1 == 168) ||
+        (b0 == 169 && b1 == 254))
+        return;
+    char from[16], to[16];
+    printf("[sys_net] redirect %s:%u -> %s\n", ip_str(&a->sin_addr, from),
+           ntohs(a->sin_port), ip_str(&target, to));
+    a->sin_addr = target;
+}
+
 int32_t sys_net_bnet_connect(int32_t s, const sys_net_sockaddr* addr, uint32_t addrlen)
 {
     (void)addrlen;
@@ -521,6 +554,7 @@ int32_t sys_net_bnet_connect(int32_t s, const sys_net_sockaddr* addr, uint32_t a
         a.sin_port = htons(vm_read16(EA(addr) + 8));
     }
 
+    redirect_public(&a);
     char ip[16];
     printf("[sys_net] connect(%d, %s:%u)\n", s, ip_str(&a.sin_addr, ip), ntohs(a.sin_port));
     if (s_sockets[s].p2p && s_sockets[s].stream) {
@@ -622,6 +656,7 @@ int32_t sys_net_bnet_sendto(int32_t s, const void* buf, uint32_t len, int32_t fl
     if (s_sockets[s].p2p && np_psnr_p2p_route(GUEST_PTR(EA(buf), const char*), len,
                                              (const uint8_t*)&a.sin_addr, ntohs(a.sin_port)))
         return (int32_t)len;   /* went through psnr's relay */
+    redirect_public(&a);
     if (would_block(s, flags, POLLOUT)) return fail(SYS_NET_EWOULDBLOCK);
     int n = sendto(s_sockets[s].host_fd, GUEST_PTR(EA(buf), const char*), (int)len, PS3_NET_HOST_SEND_FLAGS,
                    (struct sockaddr*)&a, sizeof(a));
@@ -992,7 +1027,14 @@ uint32_t sys_net_bnet_gethostbyname(const char* name)
 
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
-    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) {
+    char redirect_ip[16];
+    struct in_addr redirect_to;
+    const char* lookup = host;
+    if (net_redirect(&redirect_to)) {   /* numeric lookup: no DNS query leaves */
+        lookup = ip_str(&redirect_to, redirect_ip);
+        hints.ai_flags = AI_NUMERICHOST;
+    }
+    if (getaddrinfo(lookup, NULL, &hints, &res) != 0 || !res) {
         printf("[sys_net] gethostbyname('%s') failed\n", host);
         if (scratch(&s_h_errno_ea, 4)) vm_write32(s_h_errno_ea, SYS_NET_HOST_NOT_FOUND);
         return 0;
