@@ -133,6 +133,38 @@ s32 sceNpManagerGetOnlineId(SceNpOnlineId* onlineId);
 s32 sceNpManagerGetOnlineName(SceNpOnlineName* onlineName);
 s32 sceNpManagerGetAccountAge(s32* age);
 
+/* --- NP tickets and account details (online mode). The ticket is unsigned and
+ * built locally; see sceNp.c. Pointer parameters are guest addresses. --- */
+#define SCE_NP_MANAGER_EVENT_GOT_TICKET         255
+#define SCE_NP_SERVICE_ID_SIZE                  24
+#define SCE_NP_SIGNIN_ID_SIZE                   64
+#define SCE_NP_TICKET_PARAM_SIZE                256
+
+#define SCE_NP_TICKET_PARAM_SERIAL_ID           0
+#define SCE_NP_TICKET_PARAM_ISSUER_ID           1
+#define SCE_NP_TICKET_PARAM_ISSUED_DATE         2
+#define SCE_NP_TICKET_PARAM_EXPIRE_DATE         3
+#define SCE_NP_TICKET_PARAM_SUBJECT_ACCOUNT_ID  4
+#define SCE_NP_TICKET_PARAM_SUBJECT_ONLINE_ID   5
+#define SCE_NP_TICKET_PARAM_SUBJECT_REGION      6
+#define SCE_NP_TICKET_PARAM_SUBJECT_DOMAIN      7
+#define SCE_NP_TICKET_PARAM_SERVICE_ID          8
+#define SCE_NP_TICKET_PARAM_SUBJECT_STATUS      9
+#define SCE_NP_TICKET_PARAM_STATUS_DURATION     10
+#define SCE_NP_TICKET_PARAM_SUBJECT_DOB         11
+
+s32 sceNpManagerRequestTicket2(const SceNpId* npId, const void* version,
+                               const char* serviceId, const void* cookie,
+                               u32 cookieSize, const char* entitlementId,
+                               u32 consumedCount);
+s32 sceNpManagerGetTicket(void* buffer, u32* bufferSize);
+s32 sceNpManagerGetTicketParam(s32 paramId, void* param);
+s32 sceNpManagerGetEntitlementIdList(void* entIdList, u32 entIdListNum);
+s32 sceNpManagerGetEntitlementById(const char* entId, void* ent);
+s32 sceNpManagerGetSigninId(void* signInId);
+s32 sceNpManagerGetAccountRegion(void* countryCode, s32* language);
+s32 sceNpManagerGetNetworkTime(void* tick);
+
 /* NPDRM availability checks. The guest passes its klicensee (16 bytes) and the
  * path of an EDAT/SELF; the klicensee is handed to the EDAT reader, which then
  * decrypts that title's files on open. Always CELL_OK (licence present). */
