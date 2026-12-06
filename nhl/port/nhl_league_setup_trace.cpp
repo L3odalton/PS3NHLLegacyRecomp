@@ -26,6 +26,8 @@
  *            the points per result (+0x114 win, +0x118 tie, +0x11C overtime or
  *            shootout loss, +0x120 overtime or shootout win). Each new
  *            combination of caller, row and result is logged once.
+ *   which 10 func_00276AE4(competition r3): the competition's phase (+0x1FC)
+ *            moves on; the phase before is logged, then the date.
  *
  * For 2-4 the settings part of the league definition (+0x250 .. +0x347) is
  * dumped, with the modes the front end's league creator was built with. Every
@@ -231,6 +233,13 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         }
         fflush(stderr);
         return;   /* no date report: called very often */
+    }
+    case 10: {  /* func_00276AE4(competition r3): the phase moves on */
+        const uint32_t c = (uint32_t)ctx->gpr[3];
+        if (readable(c))
+            fprintf(stderr, "[league] phase advance: competition %08X (%d/%d) phase %d lr=%08X\n", c,
+                    (int32_t)rd32(c + 4), (int32_t)rd32(c + 8), (int32_t)rd32(c + 0x1FC), lr);
+        break;
     }
     default:
         break;

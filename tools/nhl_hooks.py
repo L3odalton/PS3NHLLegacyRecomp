@@ -154,7 +154,9 @@ HOOKS += [
                         # standings: the group filter, its setter and the lookup in the team tree
                         (6, "func_0039AB2C"), (7, "func_003A43D8"), (8, "func_00124AC8"),
                         # standings: a team's points
-                        (9, "func_001260B0"))
+                        (9, "func_001260B0"),
+                        # season: the phase moves on
+                        (10, "func_00276AE4"))
 ]
 
 
