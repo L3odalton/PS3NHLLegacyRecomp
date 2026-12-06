@@ -217,6 +217,26 @@ int64_t sys_timer_usleep(ppu_context* ctx)
         extern void ppu_log_host_chain(const char*);
         ppu_log_host_chain("usleep1ms"); } }
 
+    /* [NHL local patch] NHL_NET_FAST_POLL=<microseconds> (off when unset):
+     * shorten the two waits that pace the league service's HTTP client. The
+     * title reads a reply one step per wait -- the status line a byte at a
+     * time from the main thread's 5 ms wait loop (lr 0x00D5BF60), the body
+     * 4096 bytes per round of a 20 ms thread loop (lr 0x00ABDAF8) -- so a
+     * 120 KB reply from a server on the same machine takes over half a
+     * second. The sites were matched to the read pacing by their rates
+     * (PS3_POLLTOP against PS3_NET_TRACE), not by reading the code through. */
+    { static long s_fp = -1;
+      if (s_fp < 0) { const char* e = getenv("NHL_NET_FAST_POLL");
+                      s_fp = e ? (long)strtoul(e, 0, 10) : 0;
+                      if (s_fp < 0) s_fp = 0; }
+      if (s_fp > 0 && usec > (uint64_t)s_fp) {
+        const uint32_t lr = (uint32_t)ctx->lr;
+        /* 0x00E4103C: the league layer's own wait for a reply, 16 ms per
+         * round -- measured as the pace of the body blocks once the other
+         * two were shortened. */
+        if (lr == 0x00D5BF60u || lr == 0x00ABDAF8u || lr == 0x00E4103Cu) usec = (uint64_t)s_fp;
+      } }
+
 #ifdef _WIN32
     /* Use high-resolution sleep via waitable timer for better precision */
     if (usec >= 1000) {
