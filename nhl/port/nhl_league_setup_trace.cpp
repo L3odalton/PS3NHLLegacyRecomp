@@ -28,6 +28,10 @@
  *            combination of caller, row and result is logged once.
  *   which 10 func_00276AE4(competition r3): the competition's phase (+0x1FC)
  *            moves on; the phase before is logged, then the date.
+ *   which 11 func_0021E468(r3, team r4, roster r5): a roster is read from the
+ *            offline league (+1 count, +2 player ids); reads of the all-star
+ *            teams (60, 61) are logged with their callers, and the roster of
+ *            the call before is dumped at the next call, filled.
  *
  * For 2-4 the settings part of the league definition (+0x250 .. +0x347) is
  * dumped, with the modes the front end's league creator was built with. Every
@@ -60,6 +64,24 @@ uint32_t rd32(uint32_t ea)
 }
 
 bool readable(uint32_t ea) { return ea >= 0x10000u && ea < kGuestLimit; }
+
+uint8_t rd8(uint32_t ea) { return vm_base[ea]; }
+
+uint16_t rd16(uint32_t ea) { return uint16_t((uint32_t(vm_base[ea]) << 8) | vm_base[ea + 1]); }
+
+/* Return addresses up the guest stack (back chain at +0, saved lr at +0x10 of the caller's frame). */
+void log_chain(ppu_context* ctx, int depth)
+{
+    uint32_t sp = (uint32_t)ctx->gpr[1];
+    fprintf(stderr, "[league]   called through:");
+    for (int i = 0; i < depth && readable(sp); i++) {
+        const uint32_t up = rd32(sp + 4);
+        if (!readable(up) || up <= sp) break;
+        fprintf(stderr, " %08X", rd32(up + 0x14));
+        sp = up;
+    }
+    fprintf(stderr, "\n");
+}
 
 void report_date(uint32_t lr)
 {
@@ -240,6 +262,27 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
             fprintf(stderr, "[league] phase advance: competition %08X (%d/%d) phase %d lr=%08X\n", c,
                     (int32_t)rd32(c + 4), (int32_t)rd32(c + 8), (int32_t)rd32(c + 0x1FC), lr);
         break;
+    }
+    case 11: {  /* func_0021E468(r3, team r4, roster r5): a team's roster is read from the
+                   offline league; the roster of the call before is dumped here, filled */
+        static uint32_t last_buf = 0;
+        static int last_team = -1, dumps = 0;
+        if (last_buf && readable(last_buf) && dumps < 64 && (last_team >= 60 || dumps < 4)) {
+            dumps++;
+            const int n = (int)rd8(last_buf + 1);
+            fprintf(stderr, "[league] offline roster team %d: %d players:", last_team, n);
+            for (int i = 0; i < n && i < 0x28; i++)
+                fprintf(stderr, " %d", (int)(int16_t)rd16(last_buf + 2 + 2 * i));
+            fprintf(stderr, "\n");
+        }
+        last_team = (int32_t)ctx->gpr[4];
+        last_buf = (uint32_t)ctx->gpr[5];
+        if (last_team >= 60) {
+            fprintf(stderr, "[league] offline roster read: team %d buffer %08X lr=%08X\n", last_team, last_buf, lr);
+            log_chain(ctx, 10);
+        }
+        fflush(stderr);
+        return;
     }
     default:
         break;

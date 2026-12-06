@@ -156,7 +156,9 @@ HOOKS += [
                         # standings: a team's points
                         (9, "func_001260B0"),
                         # season: the phase moves on
-                        (10, "func_00276AE4"))
+                        (10, "func_00276AE4"),
+                        # a roster read from the offline league (all-star teams)
+                        (11, "func_0021E468"))
 ]
 
 
