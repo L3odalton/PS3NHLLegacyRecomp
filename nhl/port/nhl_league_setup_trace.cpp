@@ -32,6 +32,13 @@
  *            offline league (+1 count, +2 player ids); reads of the all-star
  *            teams (60, 61) are logged with their callers, and the roster of
  *            the call before is dumped at the next call, filled.
+ *   which 12 func_003E49F4(cache r3, arena r4, record r5): an arena record
+ *            (0x7C bytes, +0 id) is stored in the online arena cache (+0x20
+ *            records, +0x24 count): replaced if the id is there, else appended.
+ *   which 13 func_003E48D8(cache r3, arena r4): the cache is searched; logged
+ *            for arenas from 30 on (the all-star arena) with the cached ids.
+ *   which 14 func_0020E2D0(request r3, reply r4): the reply of
+ *            arena/info?arenaId=N arrived (request +4 id, reply +0x18 records).
  *
  * For 2-4 the settings part of the league definition (+0x250 .. +0x347) is
  * dumped, with the modes the front end's league creator was built with. Every
@@ -281,6 +288,37 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
             fprintf(stderr, "[league] offline roster read: team %d buffer %08X lr=%08X\n", last_team, last_buf, lr);
             log_chain(ctx, 10);
         }
+        fflush(stderr);
+        return;
+    }
+    case 12: {  /* func_003E49F4(cache r3, arena r4, record r5) */
+        const uint32_t cache = (uint32_t)ctx->gpr[3], rec = (uint32_t)ctx->gpr[5];
+        fprintf(stderr, "[league] arena store: cache %08X count %d, arena %d, record %08X id %d lr=%08X\n",
+                cache, readable(cache) ? (int32_t)rd32(cache + 0x24) : -1, (int32_t)ctx->gpr[4], rec,
+                readable(rec) ? (int)rd8(rec) : -1, lr);
+        fflush(stderr);
+        return;
+    }
+    case 13: {  /* func_003E48D8(cache r3, arena r4) */
+        const uint32_t cache = (uint32_t)ctx->gpr[3];
+        const int arena = (int32_t)ctx->gpr[4];
+        if (arena < 30 || !readable(cache)) return;
+        const int n = (int32_t)rd32(cache + 0x24);
+        const uint32_t recs = rd32(cache + 0x20);
+        fprintf(stderr, "[league] arena lookup %d: cache %08X count %d ids:", arena, cache, n);
+        for (int i = 0; i < n && i < 64 && readable(recs); i++)
+            fprintf(stderr, " %d", (int)rd8(recs + 0x7C * i));
+        fprintf(stderr, " lr=%08X\n", lr);
+        log_chain(ctx, 8);
+        fflush(stderr);
+        return;
+    }
+    case 14: {  /* func_0020E2D0(request r3, reply r4) */
+        const uint32_t req = (uint32_t)ctx->gpr[3], reply = (uint32_t)ctx->gpr[4];
+        const uint32_t b = readable(reply) ? rd32(reply + 0x18) : 0, e = readable(reply) ? rd32(reply + 0x1C) : 0;
+        fprintf(stderr, "[league] arena reply: request %08X arena %d, records %08X..%08X (%d), first id %d lr=%08X\n",
+                req, readable(req) ? (int32_t)rd32(req + 4) : -1, b, e, b && e >= b ? (int)((e - b) / 0x7C) : -1,
+                readable(b) && e > b ? (int)rd8(b) : -1, lr);
         fflush(stderr);
         return;
     }

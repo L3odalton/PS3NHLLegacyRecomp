@@ -158,7 +158,9 @@ HOOKS += [
                         # season: the phase moves on
                         (10, "func_00276AE4"),
                         # a roster read from the offline league (all-star teams)
-                        (11, "func_0021E468"))
+                        (11, "func_0021E468"),
+                        # online arena cache: store, lookup, and the reply of arena/info?arenaId=N
+                        (12, "func_003E49F4"), (13, "func_003E48D8"), (14, "func_0020E2D0"))
 ]
 
 
