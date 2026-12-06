@@ -20,6 +20,12 @@
  *   which 8  func_00124AC8(tree r3, index r4): a node of the team tree is
  *            looked up by its position (depth first); the tree's upper two
  *            levels are dumped.
+ *   which 9  func_001260B0(team stats r3): a team's points are computed from
+ *            its record (+0x2C wins, +0x34 ties, +0x38 overtime wins, +0x3C
+ *            overtime losses, +0x40 shootout wins, +0x44 shootout losses) and
+ *            the points per result (+0x114 win, +0x118 tie, +0x11C overtime or
+ *            shootout loss, +0x120 overtime or shootout win). Each new
+ *            combination of caller, row and result is logged once.
  *
  * For 2-4 the settings part of the league definition (+0x250 .. +0x347) is
  * dumped, with the modes the front end's league creator was built with. Every
@@ -121,6 +127,38 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         fprintf(stderr, "[league] standings %08X filter: group %d, kind %d, year %d, tier %d, league %d, playoff %d, rows %d lr=%08X\n",
                 b, (int32_t)ctx->gpr[4], (int32_t)rd32(b + 0x54), (int32_t)rd32(b + 0x44), (int32_t)rd32(b + 0x64),
                 (int32_t)rd32(b + 0x68), (int32_t)rd32(b + 0x88), (int32_t)rd32(b + 0x30), lr);
+        {   /* the list's entries (+0x24, 0x18 bytes each): +4 status, +8/+0xC saved record, +0x14 the team's row */
+            static int dumps = 0, other_dumps = 0;
+            const uint32_t list = rd32(b + 0x24);
+            const int32_t n = (int32_t)rd32(b + 0x30);
+            const bool after_clinch = lr == 0x003A59C0u;   /* end of func_003A51A0, after the playoff race */
+            if ((after_clinch ? dumps < 4 : other_dumps < 2) && readable(list) && n > 0 && n <= 64) {
+                (after_clinch ? dumps : other_dumps)++;
+                for (int32_t k = 0; k < n; k++) {
+                    const uint32_t e = list + (uint32_t)k * 0x18u, row = rd32(e + 0x14);
+                    char name[16] = {0};
+                    if (readable(row))
+                        for (int c = 0; c < 15; c++) { const uint8_t ch = vm_base[row + 4 + c]; if (ch < 32 || ch > 126) break; name[c] = (char)ch; }
+                    fprintf(stderr, "[league]   entry %2d: %08X %d %d %d %08X row %08X %-14s w %d l %d\n", k, rd32(e), (int32_t)rd32(e + 4),
+                            (int32_t)rd32(e + 8), (int32_t)rd32(e + 0xC), rd32(e + 0x10), row, name,
+                            readable(row) ? (int32_t)rd32(row + 0x2C) : 0, readable(row) ? (int32_t)rd32(row + 0x30) : 0);
+                    const uint32_t obj = rd32(e + 0x10);   /* per-team object, 0xC8 apart */
+                    if (k < 3 && readable(obj)) {
+                        fprintf(stderr, "[league]     obj %08X:", obj);
+                        for (uint32_t o = 0; o < 0xC8; o += 4) fprintf(stderr, "%s%08X", (o % 32) ? " " : "\n[league]       ", rd32(obj + o));
+                        fprintf(stderr, "\n");
+                    }
+                    if (readable(row)) {   /* any word of value 2785 in the team's row (0x128 bytes) or object */
+                        for (uint32_t o = 0; o < 0x128; o += 4)
+                            if (rd32(row + o) == 2785u) fprintf(stderr, "[league]     row %08X +%03X = 2785\n", row, o);
+                    }
+                    if (readable(obj)) {
+                        for (uint32_t o = 0; o < 0xC8; o += 4)
+                            if (rd32(obj + o) == 2785u) fprintf(stderr, "[league]     obj %08X +%03X = 2785\n", obj, o);
+                    }
+                }
+            }
+        }
         break;
     }
     case 7:     /* func_003A43D8(standings r3, slot r4, value r5): slot 0 is the group */
@@ -158,6 +196,41 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         }
         fprintf(stderr, "\n");
         break;
+    }
+    case 9: {   /* func_001260B0(team stats r3): points from the record and the points per result */
+        static uint32_t seen[512][3];
+        static int count = 0;
+        const uint32_t r = (uint32_t)ctx->gpr[3];
+        if (!readable(r)) break;
+        const int32_t w = (int32_t)rd32(r + 0x2C), t = (int32_t)rd32(r + 0x34), otw = (int32_t)rd32(r + 0x38),
+                      otl = (int32_t)rd32(r + 0x3C), sow = (int32_t)rd32(r + 0x40), sol = (int32_t)rd32(r + 0x44);
+        const int32_t pw = (int32_t)rd32(r + 0x114), pt = (int32_t)rd32(r + 0x118), pl = (int32_t)rd32(r + 0x11C),
+                      po = (int32_t)rd32(r + 0x120);
+        const int32_t pts = pw * w + po * (otw + sow) + pl * (otl + sol) + pt * t;
+        int i = 0;
+        while (i < count && !(seen[i][0] == lr && seen[i][1] == r && seen[i][2] == (uint32_t)pts)) i++;
+        if (i < count || count >= 512) break;
+        seen[count][0] = lr; seen[count][1] = r; seen[count][2] = (uint32_t)pts; count++;
+        fprintf(stderr, "[league] points %d row %08X lr=%08X: w %d t %d otw %d otl %d sow %d sol %d | per win %d tie %d loss %d otwin %d | head %08X %08X %08X %08X\n",
+                pts, r, lr, w, t, otw, otl, sow, sol, pw, pt, pl, po, rd32(r), rd32(r + 4), rd32(r + 8), rd32(r + 0xC));
+        {   /* who asked: return addresses up the guest stack (back chain at +0, saved lr at +0x10) */
+            static int chains = 0, big_chains = 0;
+            const bool big = w + otw + sow >= 50;   /* a record with the season's remaining games added */
+            if (big ? big_chains < 10 : chains < 5) {
+                (big ? big_chains : chains)++;
+                uint32_t sp = (uint32_t)ctx->gpr[1];
+                fprintf(stderr, "[league]   called through:");
+                for (int k = 0; k < 16 && readable(sp); k++) {
+                    const uint32_t up = rd32(sp + 4);
+                    if (!readable(up) || up <= sp) break;
+                    fprintf(stderr, " %08X", rd32(up + 0x14));
+                    sp = up;
+                }
+                fprintf(stderr, "\n");
+            }
+        }
+        fflush(stderr);
+        return;   /* no date report: called very often */
     }
     default:
         break;
