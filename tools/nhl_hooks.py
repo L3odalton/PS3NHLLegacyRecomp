@@ -150,7 +150,9 @@ HOOKS += [
         ],
     }
     for which, func in ((1, "func_0022BA9C"), (2, "func_0027C08C"), (3, "func_00288A18"),
-                        (4, "func_002C6530"), (5, "func_007336E8"))
+                        (4, "func_002C6530"), (5, "func_007336E8"),
+                        # standings: the group filter, its setter and the lookup in the team tree
+                        (6, "func_0039AB2C"), (7, "func_003A43D8"), (8, "func_00124AC8"))
 ]
 
 

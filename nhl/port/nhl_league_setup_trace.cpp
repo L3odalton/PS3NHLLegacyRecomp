@@ -13,6 +13,13 @@
  *            set-up of one league.
  *   which 4  func_002C6530(definition r3): online set-up.
  *   which 5  func_007336E8: a date is built; each caller is logged once.
+ *   which 6  func_0039AB2C(standings r3, group r4): a standings list is
+ *            narrowed to one group of the team tree.
+ *   which 7  func_003A43D8(standings r3, slot r4, value r5): a standings
+ *            filter is set; slot 0 is the group.
+ *   which 8  func_00124AC8(tree r3, index r4): a node of the team tree is
+ *            looked up by its position (depth first); the tree's upper two
+ *            levels are dumped.
  *
  * For 2-4 the settings part of the league definition (+0x250 .. +0x347) is
  * dumped, with the modes the front end's league creator was built with. Every
@@ -107,6 +114,49 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
             fprintf(stderr, "[league] date built by lr=%08X: r3=%d r4=%d r5=%d r6=%d\n", lr, (int32_t)ctx->gpr[3],
                     (int32_t)ctx->gpr[4], (int32_t)ctx->gpr[5], (int32_t)ctx->gpr[6]);
         }
+        break;
+    }
+    case 6: {   /* func_0039AB2C(standings r3, group r4): rows of one group of the team tree */
+        const uint32_t b = (uint32_t)ctx->gpr[3];
+        fprintf(stderr, "[league] standings %08X filter: group %d, kind %d, year %d, tier %d, league %d, playoff %d, rows %d lr=%08X\n",
+                b, (int32_t)ctx->gpr[4], (int32_t)rd32(b + 0x54), (int32_t)rd32(b + 0x44), (int32_t)rd32(b + 0x64),
+                (int32_t)rd32(b + 0x68), (int32_t)rd32(b + 0x88), (int32_t)rd32(b + 0x30), lr);
+        break;
+    }
+    case 7:     /* func_003A43D8(standings r3, slot r4, value r5): slot 0 is the group */
+        fprintf(stderr, "[league] standings %08X set slot %d = %d lr=%08X\n", (uint32_t)ctx->gpr[3],
+                (int32_t)ctx->gpr[4], (int32_t)ctx->gpr[5], lr);
+        {   /* who asked: return addresses up the guest stack (back chain at +0, saved lr at +0x10) */
+            uint32_t sp = (uint32_t)ctx->gpr[1];
+            fprintf(stderr, "[league]   called through:");
+            for (int i = 0; i < 16 && readable(sp); i++) {
+                const uint32_t up = rd32(sp + 4);   /* low word of the 64-bit back chain */
+                if (!readable(up) || up <= sp) break;
+                fprintf(stderr, " %08X", rd32(up + 0x14));
+                sp = up;
+            }
+            fprintf(stderr, "\n");
+        }
+        break;
+    case 8: {   /* func_00124AC8(tree r3, index r4): node +0 id, +4 teams, +0x10 children, +0x14 child list */
+        const uint32_t root = (uint32_t)ctx->gpr[3];
+        if (!readable(root)) break;
+        fprintf(stderr, "[league] tree %08X lookup %d lr=%08X: root id %d teams %d", root, (int32_t)ctx->gpr[4], lr,
+                (int32_t)rd32(root), (int32_t)rd32(root + 4));
+        const uint32_t n = rd32(root + 0x10), kids = rd32(root + 0x14);
+        for (uint32_t i = 0; i < n && i < 8 && readable(kids); i++) {
+            const uint32_t k = rd32(kids + i * 4);
+            if (!readable(k)) break;
+            fprintf(stderr, " [id %d teams %d:", (int32_t)rd32(k), (int32_t)rd32(k + 4));
+            const uint32_t m = rd32(k + 0x10), sub = rd32(k + 0x14);
+            for (uint32_t j = 0; j < m && j < 8 && readable(sub); j++) {
+                const uint32_t s = rd32(sub + j * 4);
+                if (!readable(s)) break;
+                fprintf(stderr, " (id %d teams %d kids %d)", (int32_t)rd32(s), (int32_t)rd32(s + 4), (int32_t)rd32(s + 0x10));
+            }
+            fprintf(stderr, "]");
+        }
+        fprintf(stderr, "\n");
         break;
     }
     default:
