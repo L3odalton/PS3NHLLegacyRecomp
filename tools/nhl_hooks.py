@@ -270,6 +270,16 @@ HOOKS += [
              "        nhl_league_setup_trace(ctx, 41);   /* [NHL-LEAGUETRACE] hand-added: diagnostics, off unless NHL_LEAGUE_SETUP_TRACE=1 */"),
         ],
     },
+    {
+        "name": "LEAGUETRACE-20",
+        "marker": "[NHL-LEAGUETRACE]",
+        "func": "void func_00F1C5E0(ppu_context* ctx) {",
+        "before_func": 'extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which);   /* [NHL-LEAGUETRACE] */',
+        "edits": [
+            ("vm_write64(ctx->gpr[1] + 0x80, ctx->gpr[0]);",
+             "        nhl_league_setup_trace(ctx, 42);   /* [NHL-LEAGUETRACE] hand-added: diagnostics, off unless NHL_LEAGUE_SETUP_TRACE=1 */"),
+        ],
+    },
 ]
 
 

@@ -139,6 +139,7 @@ void dump_definition(const char* what, uint32_t def, uint32_t lr)
 
 std::string game_lines;   /* lines of hooks 15/16 for the game being set up */
 int game_count = 0;
+int tuner_index = -1;     /* hook 42: index of the tuner check in progress */
 
 }   // namespace
 
@@ -430,6 +431,9 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         return;
     }
     case 40:    /* func_00F1C448 after strcmp: online roster check, server CRC (r31) vs local version (r29) */
+    case 42:    /* func_00F1C5E0 entry: tuner check of tuner index r4 (the i of OSDK_CUSTOMDATAFILE_VERSION_i) */
+        tuner_index = (int32_t)(uint32_t)ctx->gpr[4];
+        return;
     case 41: {  /* func_00F5D834 before strcmp: tuner check, local "%llu" CRC (r3) vs server VERSION (r4) */
         const uint32_t a = (uint32_t)ctx->gpr[which == 40 ? 31 : 3];
         const uint32_t b = (uint32_t)ctx->gpr[which == 40 ? 29 : 4];
@@ -440,7 +444,7 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
             fprintf(stderr, "[online] roster check: server CRC \"%s\" local version \"%s\" -> %s\n", sa, sb,
                     (int32_t)ctx->gpr[3] == 0 ? "match" : "differs");
         else
-            fprintf(stderr, "[online] tuner check: local \"%s\" server VERSION \"%s\"\n", sa, sb);
+            fprintf(stderr, "[online] tuner check %d: local \"%s\" server VERSION \"%s\"\n", tuner_index, sa, sb);
         fflush(stderr);
         return;
     }
