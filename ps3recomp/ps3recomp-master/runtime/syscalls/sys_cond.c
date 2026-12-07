@@ -121,6 +121,46 @@ int64_t sys_cond_destroy(ppu_context* ctx)
 static int cond_trace_on(uint32_t id);                                    /* below */
 static void cond_trace(const char* what, uint32_t id, const ppu_context* ctx);
 
+#ifdef _WIN32
+/* [NHL local patch] NHL_JOBWAIT_DBG: one row per distinct guest call chain (saved LRs walked
+ * up the back chain from the waiting frame): count, total and longest wait. Printed every
+ * 5 s as [JOBWAIT], longest total first. Main guest thread only, so no locking. */
+static void jobwait_note(ppu_context* ctx, LARGE_INTEGER t0)
+{
+    enum { JW_MAX = 64, JW_DEPTH = 7 };
+    static struct { uint32_t lr[JW_DEPTH]; unsigned n; double ms, max; } tab[JW_MAX];
+    static int used; static LARGE_INTEGER freq, last;
+    LARGE_INTEGER t1; QueryPerformanceCounter(&t1);
+    if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); last = t1; }
+    const double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+    uint32_t lr[JW_DEPTH] = {0}; uint32_t sp = (uint32_t)ctx->gpr[1];
+    for (int i = 0; i < JW_DEPTH && sp >= 0x10000u; i++) {
+        const uint8_t* q = vm_to_host(sp);
+        const uint32_t up = ((uint32_t)q[4] << 24) | ((uint32_t)q[5] << 16) | ((uint32_t)q[6] << 8) | q[7];
+        if (up <= sp || up - sp > 0x10000u) break;
+        q = vm_to_host(up + 16);
+        lr[i] = ((uint32_t)q[4] << 24) | ((uint32_t)q[5] << 16) | ((uint32_t)q[6] << 8) | q[7];
+        sp = up;
+    }
+    int k = 0;
+    for (; k < used; k++) if (!memcmp(tab[k].lr, lr, sizeof lr)) break;
+    if (k == used) { if (used == JW_MAX) return; memcpy(tab[used++].lr, lr, sizeof lr); }
+    tab[k].n++; tab[k].ms += ms; if (ms > tab[k].max) tab[k].max = ms;
+    if ((double)(t1.QuadPart - last.QuadPart) / (double)freq.QuadPart < 5.0) return;
+    last = t1;
+    for (int r = 0; r < 8; r++) {
+        int best = -1;
+        for (int j = 0; j < used; j++) if (tab[j].n && (best < 0 || tab[j].ms > tab[best].ms)) best = j;
+        if (best < 0) break;
+        fprintf(stderr, "[JOBWAIT] %5u waits %7.0f ms total, mean %5.2f max %5.1f  chain", tab[best].n, tab[best].ms,
+                tab[best].ms / tab[best].n, tab[best].max);
+        for (int i = 0; i < JW_DEPTH; i++) fprintf(stderr, " %08X", tab[best].lr[i]);
+        fputc('\n', stderr);
+        tab[best].n = 0; tab[best].ms = 0; tab[best].max = 0;
+    }
+}
+#endif
+
 int64_t sys_cond_wait(ppu_context* ctx)
 {
     uint64_t timeout = LV2_ARG_U64(ctx, 1);
@@ -166,6 +206,11 @@ int64_t sys_cond_wait(ppu_context* ctx)
 
     int32_t result = CELL_OK;
 #ifdef _WIN32
+    /* [NHL local patch] NHL_JOBWAIT_DBG=1: time the main thread's "post a marker job and wait"
+     * (func_00C7849C, wait at lr 0x00C78544) per guest call chain. See jobwait_note(). */
+    static int s_jw = -1; LARGE_INTEGER jw0; jw0.QuadPart = 0;
+    if (s_jw < 0) s_jw = getenv("NHL_JOBWAIT_DBG") ? 1 : 0;
+    if (s_jw && ctx->thread_id == 1 && (uint32_t)ctx->lr == 0x00C78544u) QueryPerformanceCounter(&jw0);
     ULONGLONG start = GetTickCount64();
     uint64_t duration = (timeout + 999) / 1000;
     while (!waiter.signalled) {
@@ -205,6 +250,7 @@ int64_t sys_cond_wait(ppu_context* ctx)
     *link = waiter.next;
     cond_unlock(c);
 #ifdef _WIN32
+    if (jw0.QuadPart) jobwait_note(ctx, jw0);
     sys_mutex_host_reacquire(m, ctx->thread_id, depth);   /* [NHL local patch] */
 #else
     for (int i = 0; i < depth; ++i) guest_lock(m);

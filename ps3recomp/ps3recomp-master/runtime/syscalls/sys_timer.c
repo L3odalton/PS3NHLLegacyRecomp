@@ -270,6 +270,28 @@ int64_t sys_timer_usleep(ppu_context* ctx)
                 LARGE_INTEGER due;
                 due.QuadPart = -((LONGLONG)usec * 10);
                 SetWaitableTimer(t_timer, &due, 0, NULL, NULL, FALSE);
+                /* [NHL local patch] The render thread's fence poll (func_00CB5860, usleep 50 at
+                 * lr 0x00CB58F4... then usleep 250 in a loop) also wakes on the RSX label write it is
+                 * waiting for: the timer alone returned 0.5-1.6 ms late per poll, once or twice a
+                 * frame. NHL_FENCE_WAKE=0 = timer only. */
+                { static int fw = -1; extern void* gcm_label_event(void);
+                  if (fw < 0) { const char* e = getenv("NHL_FENCE_WAKE"); fw = (e && *e == '0') ? 0 : 1; }
+                  const uint32_t lr = (uint32_t)ctx->lr;
+                  HANDLE h[2]; h[0] = t_timer; h[1] = fw ? (HANDLE)gcm_label_event() : NULL;
+                  /* lr of the syscall stub's caller: the poll sites report 0x00CB58F4 / 0x00CB5918 */
+                  if (h[1] && (lr == 0x00CB5918u || lr == 0x00CB58F4u)) {
+                      extern volatile LONG g_gcm_label_waiter;
+                      ResetEvent(h[1]);                       /* signals from before this poll are stale */
+                      /* func_00CB5860: r30 = its object, label address at [r30+0x136C], r31 = wanted value */
+                      { const uint8_t* q = vm_to_host((uint32_t)ctx->gpr[30] + 0x136Cu);
+                        const uint32_t ea = ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) | ((uint32_t)q[2] << 8) | q[3];
+                        static int n = 0;
+                        if (n < 3) { n++; fprintf(stderr, "[FENCEWAKE] label ea=0x%08X want=0x%08X%c", ea, (uint32_t)ctx->gpr[31], 10); }
+                        InterlockedExchange(&g_gcm_label_waiter, (LONG)((ea & 0xFFFFu) + 1u)); }
+                      WaitForMultipleObjects(2, h, FALSE, INFINITE);
+                      InterlockedExchange(&g_gcm_label_waiter, 0);
+                      return CELL_OK;
+                  } }
                 WaitForSingleObject(t_timer, INFINITE);
                 return CELL_OK;
             }

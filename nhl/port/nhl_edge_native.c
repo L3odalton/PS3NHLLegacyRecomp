@@ -6,8 +6,9 @@
  * and the command hole stay lifted. Rebuilt from the job's code and checked against the NHL_EDGE_DUMP
  * corpus (_port_work/edge: edge_ref.c = plain C version, bench\harness.c, cullsim.py).
  *
- * Handles the one layout the game uses (k_desc, flavors 2/3, output formats 0/1, no custom cull
- * transform); anything else stays on the lifted code and logs an [EDGE-NATIVE] line. Stage 3 only
+ * Handles the layouts the game uses (16-bit 2.14 positions, alone or with format 9 normal + tangent as
+ * in k_desc; flavors 2/3, output formats 0/1, no custom cull transform); anything else stays on the
+ * lifted code and logs an [EDGE-NATIVE] line. Stage 3 only
  * checks the segment and does the bookkeeping; all the work happens at stage 4, because skinned
  * positions are what the cull needs: it reads them from the first uniform table in LS, which is
  * also where a lifted cull would find them. Normals and tangents are only read by compress, so they
@@ -15,7 +16,12 @@
  *
  * Results differ from the SPU's by rounding only: its square roots are table estimates, so about
  * 5% of the packed normals are 1 LSB off, and its 1/w is an estimate too, so now and then a triangle
- * on the edge of a test goes the other way (5 of 216 captured segments, one triangle each). */
+ * on the edge of a test goes the other way (5 of 216 captured segments, one triangle each).
+ *
+ * SPU program 0x01EA4600 carries the same Edge stage code 0xEA0 higher (AEE8, AF98, 6AA8, 5B10) under
+ * a different job main: record in r87, context in r89, a "skinned" flag in r85, and one more pass
+ * (0xBF98) that moves the positions in the first uniform table by an instance matrix between skin
+ * and cull. Its hooks pass stage | EDGE_PROG2; only the stage 3 check differs. */
 #include <immintrin.h>
 #include <malloc.h>
 #include <stdint.h>
@@ -46,6 +52,7 @@
 #define C_NI       0x190   /* index count, u16 */
 
 #define CULL_MAX_VERTS 65536   /* indexes are u16 */
+#define EDGE_PROG2 0x100       /* stage flag: program 0x01EA4600 */
 
 static const uint8_t k_desc[0x30] = {
     0x03,0x0C,0x04,0x00, 0,0,0,0,
@@ -56,12 +63,16 @@ static const uint8_t k_desc[0x30] = {
 
 typedef struct { __m256 a, b; } Pal;   /* columns: a = c0,c1  b = c2,c3 */
 
+/* Input stream, from the EdgeGeomVertexStreamDescription: bytes per vertex and where each attribute sits. */
+typedef struct { uint8_t stride, pos, nrm, tan, has_nt; } Layout;
+
 typedef struct {
     Pal palette[256];
     uint32_t* packed;      /* normal, tangent per vertex */
     uint32_t capacity;
     uint32_t fixed_lsa;
     int active;
+    Layout in;
     float* sx, * sy;       /* cull: screen position per vertex */
     int32_t* ix, * iy;     /* rounded to the sample grid */
     int32_t* flags;        /* outside x+ x- y+ y- z+ z- <<7..2, w > 0 <<1 */
@@ -81,13 +92,19 @@ static void init_tables(void)
     for (int i = 0; i < 1024; i++) s_unit[i] = (float)((double)i * (11595.62109375 / 8388608.0) + (11595.62109375 - 11596.328125));
 }
 
+static int parse_desc(const uint8_t* d, unsigned tables, Layout* L);
+
 static int enabled(void)
 {
     if (s_on < 0) {
         const char* e = getenv("NHL_EDGE_NATIVE");
         if (e && *e == '1') init_tables();
         s_on = (e && *e == '1') ? 1 : 0;
-        if (s_on) fprintf(stderr, "[EDGE-NATIVE] on\n");
+        if (s_on) {
+            Layout l;   /* the captured layout has to pass the description check */
+            const int ok = parse_desc(k_desc, 3, &l) && l.stride == 12 && l.pos == 0 && l.nrm == 6 && l.tan == 9;
+            fprintf(stderr, "[EDGE-NATIVE] on%s\n", ok ? "" : " (layout self-check FAILED)");
+        }
     }
     return s_on;
 }
@@ -105,6 +122,40 @@ static inline uint32_t rd32(const uint8_t* p) { return __builtin_bswap32(*(const
 static inline void wr32(uint8_t* p, uint32_t v) { *(uint32_t*)p = __builtin_bswap32(v); }
 static inline uint32_t reg(const void* c, unsigned n) { return ((const uint32_t*)c)[n * 4]; }
 
+/* Description: count, stride, blocks, pad, 4 bytes; then 8 bytes per attribute: offset, format,
+ * components, attribute id, size, shader slot, offset of its fixed-point block (from the first
+ * attribute), pad. k_desc is the three-attribute one; shadow-type segments (config 0x81, one uniform
+ * table) carry the position alone. Table slot i holds attribute i, so the position has to be first. */
+static int parse_desc(const uint8_t* d, unsigned tables, Layout* L)
+{
+    static const uint8_t fixed_2_14[6] = { 0x02, 0x0E, 0x02, 0x0E, 0x02, 0x0E };
+    if (d[0] != tables || (tables != 1 && tables != 3)) return 0;
+    L->stride = d[1]; L->has_nt = tables == 3;
+    for (unsigned i = 0; i < tables; i++) {
+        const uint8_t* a = d + 8 + i * 8;
+        if (a[3] != i + 1 || a[2] != 3 || a[0] + a[4] > L->stride) return 0;
+        if (i == 0) {
+            if (a[1] != 8 || a[4] != 6 || a[6] > 0x38 || memcmp(d + 8 + a[6], fixed_2_14, 6)) return 0;
+            L->pos = a[0];
+        } else {
+            if (a[1] != 9 || a[4] != 3) return 0;
+            if (i == 1) L->nrm = a[0]; else L->tan = a[0];
+        }
+    }
+    return 1;
+}
+
+static int fall_back_desc(const uint8_t* cfg, const uint8_t* d)
+{
+    if (__atomic_fetch_add(&s_fallbacks, 1, __ATOMIC_RELAXED) < 16) {
+        char hex[0x30 * 2 + 1];
+        for (int i = 0; i < 0x30; i++) sprintf(hex + i * 2, "%02X", d[i]);
+        fprintf(stderr, "[EDGE-NATIVE] lifted: stream layout, cfg %02X%02X%02X%02X %02X%02X%02X%02X desc %s\n",
+                cfg[0], cfg[1], cfg[2], cfg[3], cfg[4], cfg[5], cfg[6], cfg[7], hex);
+    }
+    return 0;
+}
+
 static int fall_back(const uint8_t* cfg, const char* why)
 {
     if (__atomic_fetch_add(&s_fallbacks, 1, __ATOMIC_RELAXED) < 16)
@@ -114,25 +165,29 @@ static int fall_back(const uint8_t* cfg, const char* why)
 }
 
 /* func 0xA048: r3 ctx, r4 vertexes, r5 fixed offsets, r6/r7 secondary stream. r82 = record (caller). */
-static int stage_decompress(const void* c, uint8_t* ls)
+static int stage_decompress(const void* c, uint8_t* ls, int prog2)
 {
     State* s = state();
     const uint32_t ctx = reg(c, 3) & LS_MASK, rec = reg(c, 82) & LS_MASK;
     const uint8_t* cfg = ls + ctx;
     s->active = 0;
-    if (cfg[0] != 0x83 || cfg[2] != 0xFF || cfg[3] != 0 || cfg[4] > 1 || cfg[5] != 0xFF || cfg[7] != 0)
+    const unsigned tables = cfg[0] & 15;   /* uniform tables = attributes in the stream */
+    if ((cfg[0] != 0x83 && cfg[0] != 0x81) || cfg[2] != 0xFF || cfg[3] != 0 || cfg[4] > (tables == 3) || cfg[5] != 0xFF || cfg[7] != 0)
         return fall_back(cfg, "config");
     if ((cfg[6] & 15) != 2 && (cfg[6] & 15) != 3) return fall_back(cfg, "skin flavor");
     if (reg(c, 6) || reg(c, 7) || rd32(ls + ctx + C_CALLBACK)) return fall_back(cfg, "secondary stream");
-    if (memcmp(ls + (rd32(ls + ctx + C_DESC) & LS_MASK), k_desc, sizeof k_desc)) return fall_back(cfg, "stream layout");
-    if (!rd32(ls + rec + 0x11C)) return fall_back(cfg, "no skinning");
+    const uint8_t* desc = ls + (rd32(ls + ctx + C_DESC) & LS_MASK);
+    if (!parse_desc(desc, tables, &s->in)) return fall_back_desc(cfg, desc);
+    /* The skin stage does the work, so it has to be known here that the job main will call it:
+     * 01DBF980 tests the record word at 0x11C, 01EA4600 the low byte of r85 (0xFC4). */
+    if (prog2 ? !(reg(c, 85) & 0xFF) : !rd32(ls + rec + 0x11C)) return fall_back(cfg, "no skinning");
     if (rd32(ls + ctx + C_SLOTS)) return fall_back(cfg, "tables in use");
     const uint32_t vtx = reg(c, 4) & LS_MASK;
     s->fixed_lsa = reg(c, 5) & LS_MASK;
     s->active = 1;
     /* what the lifted decode leaves behind for the later stages */
-    for (int i = 0; i < 3; i++) wr32(ls + ctx + C_POS + i * 4, rd32(ls + ctx + C_TAB + i * 4));
-    wr32(ls + ctx + C_SLOTS, 0x01020300u);
+    for (unsigned i = 0; i < tables; i++) wr32(ls + ctx + C_POS + i * 4, rd32(ls + ctx + C_TAB + i * 4));
+    wr32(ls + ctx + C_SLOTS, tables == 3 ? 0x01020300u : 0x01000000u);
     wr32(ls + ctx + C_VTX_IN, vtx);
     wr32(ls + ctx + C_FREE, vtx);
     return 1;
@@ -221,6 +276,7 @@ static int stage_skin(const void* c, uint8_t* ls)
     const unsigned nv = (unsigned)cfg[8] << 8 | cfg[9], flavor = cfg[6] & 15, outfmt = cfg[4];
     const uint32_t count = reg(c, 5);
     const uint8_t* in = ls + (rd32(ls + ctx + C_VTX_IN) & LS_MASK);
+    const Layout L = s->in;
     const uint8_t* w = ls + wgt;
     uint8_t* tab = ls + (rd32(ls + ctx + C_POS) & LS_MASK);
     const __m128i off = bswap32x4(_mm_blend_epi32(_mm_loadu_si128((const __m128i*)(ls + s->fixed_lsa)), _mm_setzero_si128(), 8));
@@ -234,7 +290,7 @@ static int stage_skin(const void* c, uint8_t* ls)
         s->packed = packed = (uint32_t*)malloc(s->capacity * 8);
     }
     load_palette(s, ls + pal, count);
-    for (unsigned v = 0; v < nv; v++, in += 12, w += 8) {
+    for (unsigned v = 0; v < nv; v++, in += L.stride, w += 8) {
         __m256 f = _mm256_broadcast_ss(&s_weight[w[0]]);
         __m256 a = _mm256_mul_ps(f, P[w[1]].a), b = _mm256_mul_ps(f, P[w[1]].b);
         for (int k = 1; k < 4; k++) {
@@ -244,11 +300,11 @@ static int stage_skin(const void* c, uint8_t* ls)
         }
         const __m128 c0 = _mm256_castps256_ps128(a), c1 = _mm256_extractf128_ps(a, 1);
         const __m128 c2 = _mm256_castps256_ps128(b), c3 = _mm256_extractf128_ps(b, 1);
-        const __m128 p = _mm_mul_ps(_mm_cvtepi32_ps(_mm_add_epi32(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)in), expand), off)), fix);
+        const __m128 p = _mm_mul_ps(_mm_cvtepi32_ps(_mm_add_epi32(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(in + L.pos)), expand), off)), fix);
         const __m128 q = _mm_add_ps(mul3x3(p, c0, c1, c2), c3);
         _mm_storeu_si128((__m128i*)(tab + (size_t)v * 16), bswap32x4(_mm_castps_si128(_mm_blend_ps(q, one, 8))));
         if (!outfmt) continue;
-        const __m128 n = unit_vector(in + 6), t = unit_vector(in + 9);
+        const __m128 n = unit_vector(in + L.nrm), t = unit_vector(in + L.tan);
         const __m128 nn = flavor == 3 ? mul3x3(n, cross3(c1, c2), cross3(c2, c0), cross3(c0, c1)) : mul3x3(n, c0, c1, c2);
         packed[v * 2] = pack(normalize3(nn));
         packed[v * 2 + 1] = pack(normalize3(mul3x3(t, c0, c1, c2)));
@@ -405,8 +461,8 @@ static int stage_cull(void* c, uint8_t* ls)
 int nhl_edge_native(void* c, uint8_t* ls, unsigned stage)
 {
     if (!enabled()) return 0;
-    switch (stage) {
-    case 3: return stage_decompress(c, ls);
+    switch (stage & 0xFF) {
+    case 3: return stage_decompress(c, ls, (stage & EDGE_PROG2) != 0);
     case 4: return stage_skin(c, ls);
     case 6: return stage_cull(c, ls);
     case 9: return stage_compress(c, ls);

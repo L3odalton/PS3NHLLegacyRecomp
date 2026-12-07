@@ -443,6 +443,7 @@ static DWORD s_hz_main_tid = 0, s_hz_rsx_tid = 0;
 static unsigned long long s_hz_t0 = 0;   /* uptime origin */
 static int hz_on(void);
 static void hz_on_present(void);
+static volatile long long s_tl_presents;   /* presents, for the NHL_TL_FILE timeline */
 static void present_guest_frame(void)
 {
     const unsigned long long t0 = cellGcm_tl_on() ? ps3_qpc_us() : 0;
@@ -631,7 +632,12 @@ static DWORD WINAPI vblank_ticker(LPVOID)
             if(++s_q3 % 8 == 0){ int r=sys_event_queue_inject(qid, 0x1234, 0, 0, 0);
               static int _n=0; if(_n++<12) fprintf(stderr,"[INJQ3] injected q%u event rc=%d\n",qid,r); } }
         if (rsx_ok) {
-            if (rsx_pump_messages() != 0) { rsx_ok = 0; nhl_window_closed(); }
+            /* [NHL local patch] The loop runs once per FIFO kick (thousands a second at 120 fps),
+             * and PeekMessage on each pass was ~6 % of this thread. Window messages do not need
+             * more than a 2 ms cadence. */
+            { static unsigned long long s_pump_us = 0;
+              if (now - s_pump_us >= 2000) { s_pump_us = now;
+                  if (rsx_pump_messages() != 0) { rsx_ok = 0; nhl_window_closed(); } } }
             if (s_pacetrace) {
                 static ULONGLONG s_win=0; static int s_pf=0, s_pres=0; static ULONGLONG s_presms=0;
                 s_pf += fired; s_pres++;
@@ -1094,6 +1100,7 @@ static volatile long s_pace_skip;      /* game updates never shown (2+ between p
 static long long s_pace_raw[32]; static volatile long s_pace_raw_n;   /* last 32 gaps, us */
 static void hz_on_present(void)   /* ticker thread, after each guest-frame present */
 {
+    s_tl_presents++;
     static unsigned long long last = 0; static HzSnap at_last;
     static long long thr = -1;
     if (thr < 0) { const char* e = getenv("HITCH_MS"); thr = (e ? atoll(e) : 250) * 1000; }
@@ -1354,6 +1361,44 @@ static DWORD WINAPI place_thread(LPVOID)
 extern "C" void spu_coh_timeline(uint32_t* out, int slots);
 extern "C" int g_tl_on;
 extern "C" uint32_t g_sc_inflight[64], g_sc_inflight_lr[64];
+/* [NHL local patch] NHL_STEP_PACE=<ms> (off when unset): spread the sim steps over the frame.
+ * The game steps on a 1/60 s real-time clock, but only every second step carries the large
+ * update, and that one takes longer than a tick here (~18 ms). The next step is then due the
+ * moment it ends, so two steps finish ~1 ms apart and nothing new follows for ~30 ms, while the
+ * render thread takes a frame every 16.7 ms on its own clock. With the switch on, a single step
+ * that became due during an overlong one is held until <ms> before the next tick boundary
+ * (sched+0x88 is the elapsed fraction of the current tick, set by func_014C7C80 each pass).
+ * Called from the lifted func_014C8078 / func_014C80F4 (tools/nhl_hooks.py STEPPACE), main
+ * guest thread only. Steps are never dropped: two due steps always run. */
+static unsigned long long s_sp_grant_us, s_sp_end_us; static int s_sp_prev_long;
+static volatile long long s_sp_holds;
+extern "C" void nhl_step_end(void)
+{
+    const unsigned long long now = ps3_qpc_us();
+    s_sp_prev_long = s_sp_grant_us && now - s_sp_grant_us > 10000;
+    s_sp_end_us = now;
+}
+extern "C" uint32_t nhl_step_pace(uint32_t sched, uint32_t n)
+{
+    static int on = -1; static double margin_ms;
+    if (on < 0) { const char* e = getenv("NHL_STEP_PACE"); on = e && *e ? 1 : 0; margin_ms = on ? atof(e) : 0; }
+    const unsigned long long now = ps3_qpc_us();
+    if (on && n == 1 && s_sp_prev_long && now - s_sp_end_us < 40000 && vm_base && sched >= 0x10000u) {
+        const uint8_t* q = vm_base + sched;
+        const uint32_t period_ns = ((uint32_t)q[0x78] << 24) | ((uint32_t)q[0x79] << 16) | ((uint32_t)q[0x7A] << 8) | q[0x7B];
+        const uint32_t fb = ((uint32_t)q[0x88] << 24) | ((uint32_t)q[0x89] << 16) | ((uint32_t)q[0x8A] << 8) | q[0x8B];
+        float frac; memcpy(&frac, &fb, 4);
+        if (period_ns && frac >= 0.0f && frac < 1.0f && (1.0 - frac) * period_ns / 1e6 > margin_ms) {
+            static unsigned long long held_since;   /* one hold spans several passes */
+            if (!held_since || now - held_since > 40000) { held_since = now; s_sp_holds++; }
+            return 0;
+        }
+    }
+    if (n) s_sp_grant_us = now;
+    return n;
+}
+extern "C" volatile long g_gcm_flip_reqs[2];
+extern "C" volatile long g_gcm_flip_same;
 static DWORD WINAPI timeline_thread(LPVOID)
 {
     FILE* f = fopen(getenv("NHL_TL_FILE"), "w");
@@ -1373,6 +1418,17 @@ static DWORD WINAPI timeline_thread(LPVOID)
         fprintf(f, "%llu %lld %u %08X %u %u %u", ps3_qpc_us() - s_hz_t0, (long long)g_game_steps,
                 g_sc_inflight[1], g_sc_inflight_lr[1], g_sc_inflight[4], g_sc_inflight[5], g_sc_inflight[7]);
         for (int i = 0; i < 6; i++) fprintf(f, " %X %X %X %X", s[i * 4], s[i * 4 + 1], s[i * 4 + 2], s[i * 4 + 3]);
+        /* Step scheduler state (object at [0x0227C3D4]): steps granted this main-loop pass,
+         * clock tick index, ticks not yet handed to the step queue, steps done this pass,
+         * then the queue's fill count and capacity. Racy reads of guest memory, diagnostic only. */
+        { auto rd = [](uint32_t ea) -> uint32_t { if (!vm_base || ea < 0x10000u) return 0; const uint8_t* q = vm_base + ea;
+                                                  return ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) | ((uint32_t)q[2] << 8) | q[3]; };
+          const uint32_t sc = rd(0x0227C3D4u), pq = sc ? rd(sc + 0x10) : 0;
+          fprintf(f, " | %u %u %u %u %u %u", sc ? rd(sc + 0xC) : 0, sc ? rd(sc + 0x7C) : 0, sc ? rd(sc + 0x80) : 0,
+                  sc ? rd(sc + 0x84) : 0, pq ? rd(pq + 0xC) : 0, pq ? rd(pq + 0x10) : 0);
+          /* flip requests (HLE call, FIFO word), frames presented, steps held by NHL_STEP_PACE,
+           * flips that repeated the previous frame's vertex constants */
+          fprintf(f, " | %ld %ld %lld %lld %ld", g_gcm_flip_reqs[0], g_gcm_flip_reqs[1], (long long)s_tl_presents, (long long)s_sp_holds, g_gcm_flip_same); }
         fputc('\n', f);
         if (n % 1000 == 999) fflush(f);
     }

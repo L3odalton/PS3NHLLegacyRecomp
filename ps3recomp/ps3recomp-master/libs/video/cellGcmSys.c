@@ -1639,8 +1639,30 @@ void gcm_ftl(const char* what, u32 a, u32 b, u32 c)
             g_gcm_batch_draws_fn ? g_gcm_batch_draws_fn() : 0u, s_vblank_count);
 }
 
+/* [NHL local patch] Signalled on every RSX label write. NHL's render thread waits for its
+ * per-frame fence (a label) in a usleep(250) poll loop (func_00CB5860); sys_timer_usleep waits on
+ * this event as well, so the thread wakes when the label is written instead of when the timer
+ * fires (0.5-1.6 ms per poll on Windows). Auto-reset; a stale signal costs one extra poll. */
+#ifdef _WIN32
+void* gcm_label_event(void)
+{
+    static HANDLE ev; static volatile LONG once;
+    if (!ev && InterlockedCompareExchange(&once, 1, 0) == 0) ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    return ev;
+}
+/* Set by the waiting thread around its wait: SetEvent on every label write (many per frame) with
+ * nobody waiting cost ~13 % of the RSX thread. A write that lands between the guest's check and
+ * the flag is missed; the timer then ends that poll as before. */
+volatile LONG g_gcm_label_waiter;
+#endif
 void gcm_note_label_write(u32 off, u32 val, u32 path)
 {
+#ifdef _WIN32
+    /* g_gcm_label_waiter = 1 + the waited label's offset in the label window: only a write to that
+     * label wakes the waiter (every write did, and the wake-ups still cost ~6 % of this thread) */
+    if (g_gcm_label_waiter && (u32)g_gcm_label_waiter == (off & 0xFFFFu) + 1u) {
+        HANDLE ev = (HANDLE)gcm_label_event(); if (ev) SetEvent(ev); }
+#endif
     if (cellGcm_tl_on()) cellGcm_tl("label", off, val, s_fifo_getoff, path);
     u32 k = s_lbl_i++ % GCM_LBL_N;
     s_lbl_off[k] = off; s_lbl_val[k] = val; s_lbl_io[k] = s_fifo_getoff; s_lbl_path[k] = path;
@@ -3073,8 +3095,19 @@ u32 cellGcm_display_buffer_count(void)
     return n;
 }
 
+/* [NHL local patch] Flip requests seen, [0] from an HLE call and [1] from a FIFO flip word;
+ * read by the NHL_TL_FILE timeline. */
+volatile long g_gcm_flip_reqs[2];
+/* FIFO flips whose frame uploaded exactly the vertex-program constants of the frame before
+ * (rsx_commands.c g_rsx_vpconst_hash): frames that show nothing new. */
+volatile long g_gcm_flip_same;
+extern unsigned long long g_rsx_vpconst_hash;
 static s32 gcm_flip_request(u32 bufferId, int in_fifo)
 {
+    g_gcm_flip_reqs[in_fifo ? 1 : 0]++;
+    if (in_fifo) { static unsigned long long prev;
+                   if (g_rsx_vpconst_hash == prev) g_gcm_flip_same++;
+                   prev = g_rsx_vpconst_hash; g_rsx_vpconst_hash = 1469598103934665603ull; }
     /* GCM_FLIPCOUNT=1: every flip, with a timestamp. FLIP_DBG caps at 20 lines,
      * which answers "did it ever flip?" and not "is it still flipping, and how
      * fast?" -- the question that matters when a title stops appearing on

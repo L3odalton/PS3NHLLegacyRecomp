@@ -416,6 +416,10 @@ static void rsx_arr_flush(void)
  * indexed triangle list is handed to the backend with a count that is not a
  * multiple of 3 (the backend then converts it on the CPU), and what ended it:
  * another method, or a DRAW_INDEX_ARRAY word that does not continue it. */
+/* [NHL local patch] Running hash over every vertex-program constant upload (load index and
+ * data words) of the frame being recorded. cellGcmSys.c compares it at each FIFO flip: two
+ * frames with the same hash were drawn with the same matrices. Diagnostic (NHL_TL_FILE). */
+unsigned long long g_rsx_vpconst_hash = 1469598103934665603ull;
 static void rsx_idx_split_dbg(const rsx_state* state, u32 method, u32 data)
 {
     static int lim = -1; static int n = 0;
@@ -458,6 +462,38 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
     /* NV4097_SET_FREQUENCY_DIVIDER_OPERATION: per-attribute modulo/divide mask
      * for the frequency divisor (instancing). Captured for read_vp_vertex. */
     if (method == 0x00001FC0) { state->frequency_divider_op = data; return 0; }
+    /* [NHL local patch] Fast path for NV4097_SET_TRANSFORM_CONSTANT (0x1F00..0x1F7C), by far the
+     * most frequent method (bone palettes): it used to fall through ~60 range tests to its
+     * handler further down, once per float. Same effect as that handler without its diagnostics;
+     * any of those diagnostics, or NHL_TCONST_FAST=0, keeps the old path. */
+    { static int fast = -1;
+      if (fast < 0) { const char* e = getenv("NHL_TCONST_FAST");
+          fast = !(e && *e == '0') && !getenv("TCONST_DBG") && !getenv("TCONST_HIST") && !getenv("SEQ_DBG"); }
+      if (fast && method >= NV4097_SET_TRANSFORM_CONSTANT &&
+          method < NV4097_SET_TRANSFORM_CONSTANT + NV4097_SET_TRANSFORM_CONSTANT_DWORDS * 4) {
+          const u32 reg_offset = (method - NV4097_SET_TRANSFORM_CONSTANT) / 4;
+          const u32 slot = state->transform_constant_load + (reg_offset >> 2);
+          const u32 lane = reg_offset & 3;
+          g_rsx_vpconst_hash = (g_rsx_vpconst_hash ^ data ^ ((unsigned long long)reg_offset << 32)) * 1099511628211ull;
+          if (slot < RSX_MAX_VERTEX_CONSTANTS) {
+              extern int g_rsx_fprint_on; extern u64 g_rsx_fprint_hash; extern u32 g_rsx_fprint_n;
+              memcpy(&state->vertex_constants[slot][lane], &data, 4);
+              if (g_rsx_fprint_on) {
+                  g_rsx_fprint_hash = (g_rsx_fprint_hash ^ (((u64)slot << 34) ^ ((u64)lane << 32) ^ data))
+                                      * 1099511628211ull;
+                  g_rsx_fprint_n++;
+              }
+              if (!state->vertex_constants_dirty) {
+                  state->vertex_constants_lo = slot;
+                  state->vertex_constants_hi = slot;
+                  state->vertex_constants_dirty = 1;
+              } else {
+                  if (slot < state->vertex_constants_lo) state->vertex_constants_lo = slot;
+                  if (slot > state->vertex_constants_hi) state->vertex_constants_hi = slot;
+              }
+          }
+          return 0;
+      } }
 
     /* [NHL local patch #322 diag] Does NHL use state the D3D12 backend ignores? Polygon offset
      * (0xA60/A64/A68 enables, 0xA78 scale, 0xA7C bias), user clip planes (0x1478), depth clamp
@@ -800,6 +836,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
         { static int _n=0, _e=-1; if (_e < 0) _e = getenv("LOAD_DBG") ? 1 : 0; if (_e && _n++ < 200)
             fprintf(stderr, "[LOAD] transform_constant_load = %u\n", data); }
         state->transform_constant_load = data;
+        g_rsx_vpconst_hash = (g_rsx_vpconst_hash ^ data ^ 0x9E3779B9u) * 1099511628211ull;
         return 0;
     }
 
@@ -830,6 +867,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
         method <  NV4097_SET_TRANSFORM_CONSTANT + NV4097_SET_TRANSFORM_CONSTANT_DWORDS * 4) {
         u32 reg_offset = (method - NV4097_SET_TRANSFORM_CONSTANT) / 4;
         u32 slot = state->transform_constant_load + (reg_offset >> 2);
+        g_rsx_vpconst_hash = (g_rsx_vpconst_hash ^ data ^ ((unsigned long long)reg_offset << 32)) * 1099511628211ull;
         u32 lane = reg_offset & 3;
         if (slot < RSX_MAX_VERTEX_CONSTANTS) {
             float f;

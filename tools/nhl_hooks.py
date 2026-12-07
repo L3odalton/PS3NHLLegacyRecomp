@@ -20,6 +20,8 @@ Hooks:
               streams decoded on the host from a copy of the source, output capped
               (LOCAL_PATCHES #238). Mod streams that are not in-place safe overran the buffer.
   STEPS       func_014C80F4 entry: counts sim steps for [HZ] (LOCAL_PATCHES #269).
+  STEPPACE    func_014C8078 (steps granted per main-loop pass) and func_014C80F4 (step end): NHL_STEP_PACE
+              switch, holds back the step that follows an overlong one (boot_main.cpp nhl_step_pace).
   EDGE        lifted SPU program 01DBF980: Edge job recon (LOCAL_PATCHES #268).
   NOCROWD     func_0156905C / func_0145AD30 entry: NHL_NO_CROWD switch (LOCAL_PATCHES #294).
   SAVEBACK    func_00FBBF18 entry: back out of the save list without the failed-load dialog
@@ -92,6 +94,26 @@ HOOKS = [
         "edits": [
             ("void func_014C80F4(ppu_context* ctx) {",
              "        __atomic_fetch_add(&g_game_steps, 1, __ATOMIC_RELAXED);   /* [NHL-STEPS] hand-added: end of one sim step in func_000148F0's loop, LOCAL_PATCHES #269 */"),
+        ],
+    },
+    {
+        "name": "STEPPACE",
+        "marker": "[NHL-STEPPACE]",
+        "func": "void func_014C8078(ppu_context* ctx) {",
+        "before_func": 'extern "C" uint32_t nhl_step_pace(uint32_t sched, uint32_t n);   /* [NHL-STEPPACE] */',
+        "edits": [
+            ("loc_014C80C0:",
+             "        ctx->gpr[3] = nhl_step_pace((uint32_t)ctx->gpr[31], (uint32_t)ctx->gpr[3]);   /* [NHL-STEPPACE] hand-added: NHL_STEP_PACE may hold back the step that follows an overlong one (boot_main.cpp) */"),
+        ],
+    },
+    {
+        "name": "STEPPACE-END",
+        "marker": "[NHL-STEPPACE]",
+        "func": "void func_014C80F4(ppu_context* ctx) {",
+        "before_func": 'extern "C" void nhl_step_end(void);   /* [NHL-STEPPACE] */',
+        "edits": [
+            ("void func_014C80F4(ppu_context* ctx) {",
+             "        nhl_step_end();   /* [NHL-STEPPACE] hand-added: end time of a sim step, for nhl_step_pace */"),
         ],
     },
     {
@@ -297,6 +319,15 @@ EDGE_DECLS = ("void nhl_edge_mark(unsigned stage); void nhl_edge_seg(const uint8
               "void nhl_edge_snap(const void* regs, const uint8_t* ls, unsigned stage); "
               "int nhl_edge_native(void* c, uint8_t* ls, unsigned stage); "
               "int nhl_edge_skip(void);   " + EDGE_MARKER)
+
+
+# The same Edge stages in SPU program 01EA4600 (code 0xEA0 higher, other job main): native path only.
+EDGE2_FILE = os.path.join(HERE, "..", "nhl", "port", "spu", "nhl_prog_01EA4600", "spu_recomp.c")
+EDGE2_FUNC = "void nhl_prog_01EA4600_spu_func_%08X(spu_context* ctx) {"
+EDGE2_MARKER = "/* [NHL-EDGE2] */"
+def _native2(st): return "if (nhl_edge_native((void*)ctx, ctx->ls, 0x100 | %d)) SPU_RET(ctx);" % st
+EDGE2_HOOKS = {0xAEE8: _native2(3), 0xAF98: _native2(4), 0x6AA8: _native2(6), 0x5B10: _native2(9)}
+EDGE2_DECLS = "int nhl_edge_native(void* c, uint8_t* ls, unsigned stage);   " + EDGE2_MARKER
 
 
 def apply_edge_hooks(check_only):
@@ -569,6 +600,7 @@ def apply_league_hooks(check_only):
 def main():
     check_only = "--check" in sys.argv
     ok = all([apply_hook(h, check_only) for h in HOOKS]) and apply_edge_hooks(check_only)
+    ok = apply_spu_hooks("EDGE2", EDGE2_FILE, EDGE2_FUNC, EDGE2_MARKER, EDGE2_HOOKS, EDGE2_DECLS, check_only) and ok
     ok = apply_league_hooks(check_only) and ok
     ok = apply_spu_hooks("EAL3", EAL3_FILE, EAL3_FUNC, EAL3_MARKER, EAL3_HOOKS, EAL3_DECLS, check_only) and ok
     ok = apply_spu_hooks("EAL3H", EAL3_FILE, EAL3_FUNC, EAL3H_MARKER, EAL3H_HOOKS, EAL3H_DECLS, check_only) and ok
