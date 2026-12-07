@@ -412,9 +412,24 @@ static void rsx_arr_flush(void)
                                s_arr_pend_first, s_arr_pend_count);
 }
 
+/* [NHL local patch] RSX_IDX_SPLIT_DBG=<n>: log the first n times a pending
+ * indexed triangle list is handed to the backend with a count that is not a
+ * multiple of 3 (the backend then converts it on the CPU), and what ended it:
+ * another method, or a DRAW_INDEX_ARRAY word that does not continue it. */
+static void rsx_idx_split_dbg(const rsx_state* state, u32 method, u32 data)
+{
+    static int lim = -1; static int n = 0;
+    if (lim < 0) { const char* e = getenv("RSX_IDX_SPLIT_DBG"); lim = e ? atoi(e) : 0; }
+    if (!lim || n >= lim || !s_idx_pend || s_idx_pend_prim != 5 || s_idx_pend_count % 3 == 0) return;
+    n++;
+    fprintf(stderr, "[IDXSPLIT] pending first=%u count=%u (mod 3 = %u) ended by method 0x%04X data 0x%08X | fp 0x%X idxoff 0x%X%c",
+            s_idx_pend_first, s_idx_pend_count, s_idx_pend_count % 3, method, data,
+            state ? state->shader_program : 0, state ? state->index_array_offset : 0, 10);
+}
+
 int rsx_process_method(rsx_state* state, u32 method, u32 data)
 {
-    if (s_idx_pend && method != NV4097_DRAW_INDEX_ARRAY) rsx_idx_flush();
+    if (s_idx_pend && method != NV4097_DRAW_INDEX_ARRAY) { rsx_idx_split_dbg(state, method, data); rsx_idx_flush(); }
     if (s_arr_pend && method != NV4097_DRAW_ARRAYS) rsx_arr_flush();
     /* RSX_TRACE=<N>: trace the first N methods (bare "1" keeps the old 250).
      * The fixed 250 was spent entirely on boot-time setup, so the methods around
@@ -993,8 +1008,9 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
         { static int co = -1; if (co < 0) { const char* e = getenv("RSX_IDX_COALESCE"); co = e ? atoi(e) : 1; }
           if (co) {   /* [NHL local patch #63] */
               if (s_idx_pend && (s_idx_pend_prim != state->primitive_type || s_idx_pend_state != state ||
-                                 s_idx_pend_first + s_idx_pend_count != first))
-                  rsx_idx_flush();
+                                 s_idx_pend_first + s_idx_pend_count != first)) {
+                  rsx_idx_split_dbg(state, method, data);
+                  rsx_idx_flush(); }
               if (s_idx_pend) s_idx_pend_count += count;
               else { s_idx_pend = 1; s_idx_pend_prim = state->primitive_type; s_idx_pend_state = state;
                      s_idx_pend_first = first; s_idx_pend_count = count; }
