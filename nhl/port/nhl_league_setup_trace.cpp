@@ -51,6 +51,12 @@
  *            >= 2, r27 == 0 and state r3 5 or 6 pass; else the roster is
  *            fixed (func_001CA938 when the byte at 0x0240BD24 is set).
  *            Teams from 60 on always, the first 8 others.
+ *   which 18-29 period advance and tick end steps, see their cases.
+ *   which 30 func_00282B30: every competition is set to phase 9, the league
+ *            is complete (league task 19 when the last season is reached).
+ *   which 31 func_003C5150(draft r3): one online draft pick; logs the team
+ *            draft lists (+0x190), the fallback ranking (+0x180) and the
+ *            number of rookies, for the first six picks.
  *
  * For 2-4 the settings part of the league definition (+0x250 .. +0x347) is
  * dumped, with the modes the front end's league creator was built with. Every
@@ -378,6 +384,24 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         fflush(stderr);
         return;
     }
+    case 31: {  /* entry of func_003C5150(this): one online draft pick; this+0x190 team draft lists, this+0x180 the fallback ranking */
+        static int calls = 0;
+        if (++calls > 6) return;
+        const uint32_t t = (uint32_t)ctx->gpr[3];
+        const uint32_t rk = rd32(0x022030F4u);
+        fprintf(stderr, "[league] draft pick %d: this=%08X +130=%d +148=%d +14C=%d +150=%d lists(+190..+194)=%d fallback(+180..+184)=%d rookies=%d\n",
+                calls, t, (int32_t)rd32(t + 0x130), (int32_t)rd32(t + 0x148), (int32_t)rd32(t + 0x14C), (int32_t)rd32(t + 0x150),
+                (int32_t)(rd32(t + 0x194) - rd32(t + 0x190)) / 12, (int32_t)(rd32(t + 0x184) - rd32(t + 0x180)) / 12,
+                readable(rk) ? (int)(int16_t)rd16(rk + 0xD28) : -1);
+        fflush(stderr);
+        return;
+    }
+    case 30:    /* entry of func_00282B30(r3, r4, r5): every competition is set to phase 9, the league is complete */
+        fprintf(stderr, "[league] league complete: func_00282B30 r3=%08X r4=%d r5=%d lr=%08X\n",
+                (uint32_t)ctx->gpr[3], (int32_t)ctx->gpr[4], (int32_t)ctx->gpr[5], lr);
+        log_chain(ctx, 16);
+        fflush(stderr);
+        return;
     case 29: {  /* entry of func_0012F774: TeamUpdate reply callback, looks the sent team up in the team cache by byte +0xA */
         const uint32_t rec = rd32((uint32_t)ctx->gpr[3] + 4);
         fprintf(stderr, "[league] team update callback: record %08X key(+0xA) %d bytes", rec, readable(rec) ? (int)rd8(rec + 0xA) : -1);

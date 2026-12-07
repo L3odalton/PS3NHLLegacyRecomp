@@ -151,6 +151,40 @@ HOOKS += [
     },
 ]
 
+# Online league: player/<id>/update (func_00259970) serialises the whole player record into a request buffer of
+# 0x1400 bytes (func_0172D454 -> func_0172CDF4 allocates "RequestBuffer" with that size). Records near or over
+# 5 KiB (long careers, long names) are cut at 5119 bytes, the server gets broken JSON and the update is lost.
+# This is the only request built with a fixed size this small; 16 KiB leaves room for any player record.
+HOOKS += [
+    {
+        "name": "PLAYER-UPDATE-BUFFER",
+        "marker": "[NHL-PLAYERBUF]",
+        "func": "void func_00259970(ppu_context* ctx) {",
+        "before_func": "",
+        "edits": [
+            ("ctx->gpr[10] = (int64_t)(int32_t)(0x1400);",
+             "        ctx->gpr[10] = (int64_t)(int32_t)(0x4000);   /* [NHL-PLAYERBUF] hand-added: request buffer 0x1400 -> 0x4000, player records over 5119 bytes were cut */"),
+        ],
+    },
+]
+
+# Online league: rookies/list (func_00214184, sent by func_01723FD0, which allocates its "ResponseBuffer" with the
+# size it is given) reads the reply into 0x32000 bytes (200 KiB, about 1200 rookies). The draft class of the game's
+# own junior pool, as offline, is about 1390 rookies (230 KiB): the request failed on draft day and the client went
+# offline ("This EA server is currently not available"). 0x80000 (512 KiB) holds about 3000.
+HOOKS += [
+    {
+        "name": "ROOKIES-LIST-BUFFER",
+        "marker": "[NHL-ROOKIEBUF]",
+        "func": "void func_00214184(ppu_context* ctx) {",
+        "before_func": "",
+        "edits": [
+            ("ctx->gpr[10] = ctx->gpr[10] | 0x2000;",
+             "        ctx->gpr[10] = (int64_t)(int32_t)(0x80000);   /* [NHL-ROOKIEBUF] hand-added: reply buffer 0x32000 -> 0x80000, a draft class of the whole junior pool did not fit */"),
+        ],
+    },
+]
+
 # League set-up trace (nhl_league_setup_trace.cpp, off unless NHL_LEAGUE_SETUP_TRACE=1): the state write, the two
 # offline set-up functions, the online one and the date builder. Read only.
 HOOKS += [
