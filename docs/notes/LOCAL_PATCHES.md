@@ -886,3 +886,35 @@ User chose the full group build (not the Norway-group hack).
 - GCM_FLIP_LOCK (default 1; 0 = off; ini [video] frame_pacing; live token fpace=0/1 in NHL_PLACE_FILE), only inside the #340 gate and only while the main loop runs (not loads): a release needs d vblanks since the previous one (d = every, every + every/2 rounded up, 2 x every: 2/3/4 = 30/20/15 at the 30 cap), a new update (#340) and the render's flip parked at the gate. Per 2 s window (>= 8 releases): more than 15% late -> one level slower; at a slower level, >= 90% of pictures ready within the faster level's interval for up_wait -> one level faster (up_wait 4 s, doubled up to 32 s when a step up fails within 8 s). GCM_FLIP_LOCK_START=0..2 = first level (test knob). Safety hold and idle rule unchanged.
 - [fpace] every 10 s: lock, level, level changes, late releases, release intervals 2/3/4/5+, steps per picture, judder (mean |screen time of a picture - game time to the next picture|); [flock] logs each level change.
 - Tests: title smokes on a PC (lock toggled, forced start at the slowest level, forced impossible rate): no errors; steps up 4 -> 3 -> 2 in 4 s steps and down after one window, then steady (judder <= 1 ms). Steam Deck match (Low-end, Skip repeated frames, cap 30): 30 fps with judder 2-3 ms in light stretches; heavy stretches lock at 15 with every interval exactly 4 vblanks and 4 steps per picture, judder 0.2-4.7 ms (vs 15-20 ms before). Tester: "frame pacing was even".
+
+## #351 Team packs: jersey room counted right, and grows with the packs (nhl/port/nhl_roster.cpp)
+- Two packs together (KHL + Example League) in a 32-team roster were refused: "packs: no room (... jerseys 877+165/1000 ...)".
+- The room check counted every jersey of each source team (~4 a team), but clone_rows copies only the home / away rows (MSFy = 1, 2 a team).
+- Fix: count_rows takes clone_rows' `only` filter. nhl_roster_boot raises the jersey room to 1000 + 4 x pack teams.
+
+## #352 Pack leagues with 32 teams on: Season Select Team, season start and Play Now (nhl/port/nhl_t32_funcs.cpp, tools/nhl_hooks_data.py)
+- With 32 teams on, func_00289400 / func_002DE654 / func_00128418 hand over to their _t32 copies, and those never got the #335 edits:
+  - Season used the NHL calendar on the pack's team list: self games, and the sim hung.
+  - Select Team ids were cut to 8 bits.
+  - Play Now had no walk jump.
+- Fix: the three edits are in the _t32 copies too (nhl_hooks_gen.py: 56 entries, 89 edits). A season started before the fix keeps its old calendar.
+
+## #353 PR #13 by tanji: system cache at /dev_hdd1, PS3 open flags, real file-area allocation (highlight replays record)
+- Merged on GitHub (bcbdb6e). Ours: nhl_teampack_art_override accepts any /dev_hdd1/ path, since the game now asks for /dev_hdd1/rendering/...
+
+## #354 Team-id high byte tagged (Be a GM jersey select empty with packs on; nhl/port/handwritten/nhl_tid.h, nhl_roster.cpp, tools/nhl_hooks_data.py)
+- With more teams, the kit query reads the team id with byte +0xB as its high byte. That byte is padding in the stock struct, and only our hooked writers set it.
+- Be a GM's team array reaches the query with 0x34 in that byte, so every id read as 0x34xx and no kits matched.
+- Fix: the writers store 0xA0 | bit 8. Readers take bit 8 only from a byte tagged that way; any other byte means high byte 0. Untagged bytes are logged: "[teams] untagged team-id high byte ...".
+- Confirmed in game: 32 teams + KHL + Example League, Be a GM: "jerseys loaded just fine", with the untagged 0x34 lines in the log.
+
+## #355 32 teams on: 30-team rosters get 6-bit player rights at load and 5 bits back at save (nhl/port/nhl_t32_roster.cpp, nhl_roster.cpp, nhl_t32.cpp; NHL 15 #362)
+- With 32 teams on, proteam gets 6 bits, but t32_convert only widened rosters that have the Coachella Valley / Henderson custom teams. A stock 30-team save then loaded scrambled.
+- Fix: t32_convert widens every roster that is not 6-bit yet. The new t32_save (hook nhl_roster_save32) narrows a roster without CV / HN back to 5 bits, so it still loads with 32 teams off. A value needing 6 bits is left alone and logged.
+
+## #356 PGO instrumented build keeps launcher settings (nhl/port/nhl_config.cpp; NHL 15 #363)
+- NHL_PGO_GEN builds read the CRT's startup copy of the environment, so set_default also calls _putenv_s there. Normal and PGO_USE builds are unchanged.
+
+## Release 1.0.6 (2026-12-07)
+- Version 1.0.5 -> 1.0.6 (nhl/port/app.rc, nhl/launcher/launcher.rc). PGO build (release296.profdata) with #351-#356.
+- Smoke test: Play Now match via PAD_AUTOPRESS for 170 s, 60 steps/s, caches opened through /dev_hdd1.

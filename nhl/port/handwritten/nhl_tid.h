@@ -3,7 +3,7 @@
  * readers combine. One list-row struct (ppu_recomp_036) keeps it at +0 / +3 the same way.
  * [NHL-354] The high byte is TAGGED (0xA0 | bit 8, nhl_tid_hi). A struct the hooked writers never
  * touch carries whatever its padding held, which read as a team past 255 (suspected cause of the empty
- * Be a GM jersey select, Jub 12-06: "undefined" for every team, only with packs on). An untagged byte
+ * Be a GM jersey select, player report 12-06: "undefined" for every team, only with packs on). An untagged byte
  * = high byte 0 (the stock team ids); nhl_tid_stray (nhl_roster.cpp) notes each address once. */
 #pragma once
 extern "C" int nhl_more_teams;

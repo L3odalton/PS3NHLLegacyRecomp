@@ -61,7 +61,14 @@ bool env_set(const char* k)
 
 void set_default(const char* k, const std::string& v)
 {
-    if (!env_set(k)) SetEnvironmentVariableA(k, v.c_str());
+    if (env_set(k)) return;
+    SetEnvironmentVariableA(k, v.c_str());
+#ifdef NHL_PGO_GEN
+    /* [#356] An instrumented build reads the C runtime's environment (boot_main.cpp #156: no
+     * cached_getenv), the copy taken at startup, which never sees SetEnvironmentVariableA: started
+     * from the launcher it lost every nhl_settings.ini setting (NHL 15 #363). Set that copy too. */
+    if (!v.empty()) _putenv_s(k, v.c_str());
+#endif
 }
 
 std::string trim(const std::string& s)
