@@ -484,6 +484,13 @@ int nhlr_widen(std::vector<uint8_t>& db, uint32_t dbsize, nhl_db_depth_fn depth,
     return db_widen_fields(db, dbsize, depth, user, widened);
 }
 void nhlr_fix_crcs(std::vector<uint8_t>& db, uint32_t dbsize) { db_fix_crcs(db, dbsize); }
+static int db_narrow_field(std::vector<uint8_t>& db, uint32_t dbsize, const char tname[4], const char fname[4], unsigned to, int* blocked);
+int nhlr_narrow(std::vector<uint8_t>& db, uint32_t dbsize, const char t[4], const char f[4], unsigned to, int* blocked)
+{
+    return db_narrow_field(db, dbsize, t, f, to, blocked);
+}
+/* [#355] Set while 32 teams are on (nhl_t32.cpp): a roster being saved, 30-team rosters' rights back to 5 bits. */
+int (*nhl_roster_save32)(std::vector<uint8_t>& db, uint32_t dbsize) = nullptr;
 int nhlr_pack(const uint8_t* f, std::vector<uint8_t>& db, uint32_t dbsize, uint8_t** out, size_t* out_n)
 {
     db_fix_crcs(db, dbsize);
@@ -668,6 +675,15 @@ int nhl_leagues_save(std::vector<uint8_t>& db, uint32_t dbsize)
  * If anything keeps a team id in a byte, slot 256 shows as slot 0. A -1 ("no team") is stored as
  * value + 1 (cPbu.team 0 = none, 252 = slot 251), so a wider field keeps every value as is. */
 extern "C" int nhl_more_teams = 0;
+/* [NHL-354] nhl_tid.h: a team id's high byte that our writers did not tag (stray padding read as high bits).
+ * Logged for the first 24 places, then every 1000th read, so the cause shows in a tester's log. */
+extern "C" void nhl_tid_stray(uint64_t at, uint32_t byte)
+{
+    static uint32_t seen[24]; static unsigned nseen = 0, total = 0;
+    total++;
+    for (unsigned i = 0; i < nseen; i++) if (seen[i] == (uint32_t)at) { if (total % 1000 == 0) printf("[teams] untagged team-id high byte: %u reads so far\n", total); return; }
+    if (nseen < 24) { seen[nseen++] = (uint32_t)at; printf("[teams] untagged team-id high byte 0x%02X at 0x%08X ignored (read as a stock team id)\n", byte, (uint32_t)at); fflush(stdout); }
+}
 extern "C" unsigned nhl_team_cap = 260, nhl_equip_cap = 6100;
 static const char* const kTeamFields[][2] = {
     { "cPbu", "BSXd" }, { "cPbu", "yNbZ" },   /* exhibitionplayerbiotable.team, .juniorteam (-1..254) */
@@ -1576,7 +1592,9 @@ extern "C" int nhl_teampack_art_override(const char* guest, char* out, size_t ca
 {
     if (g_art_map.empty()) return 0;
     const char* r = strstr(guest, "/rendering/");
-    if (!r || (strncmp(guest, "/dev_hdd0/game/BLUS31540/USRDIR/", 32) != 0 && strncmp(guest, "/dev_hdd1/cache/BLUS31540/", 26) != 0)) return 0;
+    /* hdd1: the system cache. Since PR #13 the game gets /dev_hdd1 as its cache mount (like RPCS3), so its
+     * requests are /dev_hdd1/rendering/..; the old /dev_hdd1/cache/BLUS31540/.. form still maps there too. */
+    if (!r || (strncmp(guest, "/dev_hdd0/game/BLUS31540/USRDIR/", 32) != 0 && strncmp(guest, "/dev_hdd1/", 10) != 0)) return 0;
     const std::string rel(r + 1);
     /* numeric name tokens (between '_' / '.' / the folder) that are pack art ids -> the source's */
     const size_t base = rel.rfind('/') + 1;
@@ -1866,11 +1884,16 @@ static void str_put(std::vector<uint8_t>& db, const TabRef& T, uint8_t* row, con
 }
 
 /* Rows of `tname` holding `from` in `fname` (counted, for the room check). */
-static uint32_t count_rows(const std::vector<uint8_t>& db, uint32_t dbsize, const char tname[4], const char fname[4], uint32_t from)
+static uint32_t count_rows(const std::vector<uint8_t>& db, uint32_t dbsize, const char tname[4], const char fname[4], uint32_t from,
+                           const char* only = nullptr, uint32_t only_val = 0)   /* = clone_rows' `only` filter */
 {
-    TabRef T; uint32_t off = 0, bits = 0, n = 0;
+    TabRef T; uint32_t off = 0, bits = 0, ooff = 0, obits = 0, n = 0;
     if (!tab_ref(db, dbsize, tname, T) || !tab_field(db, T, fname, off, bits)) return 0;
-    for (uint32_t r = 0; r < T.cnt; r++) n += row_get(&db[T.rows + (size_t)r * T.recb], off, bits) == from;
+    if (only && !tab_field(db, T, only, ooff, obits)) return 0;
+    for (uint32_t r = 0; r < T.cnt; r++) {
+        const uint8_t* row = &db[T.rows + (size_t)r * T.recb];
+        n += row_get(row, off, bits) == from && (!only || row_get(row, ooff, obits) == only_val);
+    }
     return n;
 }
 
@@ -2650,7 +2673,8 @@ static int teampacks_apply_rows(std::vector<uint8_t>& db, uint32_t dbsize)
         add.push_back(&t);
         top = std::max(top, t.slot + 1);
         need_ro += count_rows(db, dbsize, "ulGe", "BSXd", t.src);
-        need_je += count_rows(db, dbsize, "wgjx", "gXCm", t.src);
+        need_je += count_rows(db, dbsize, "wgjx", "gXCm", t.src, "MSFy", 1);   /* what clone_rows copies below (home / away), not every
+                                                                                  jersey: KHL + Example on a 32-team roster asked 877+165/1000 */
         need_eq += count_rows(db, dbsize, "vbHh", "BSXd", t.src + 1);
     }
     if (add.empty()) { if (kept) printf("[teams] packs: %d team(s) already in the roster\n", kept); return 0; }
@@ -2793,6 +2817,7 @@ static const uint32_t kRoomJersey = 0x01ACE7D8u;     /* {123, 749}  stockteamjer
 static const uint32_t kRoomSched  = 0x01ACE780u;     /* {97, 1291} nhlfutureschedule (byED), {98, 1291}
                                                         nhlschedule (ihmS); 1345 with 32 teams (nhl_t32.cpp) */
 static const unsigned kStockCap = 749, kMoreCap = 1000;   /* kMoreCap = the RPCS3 patch's value */
+static const unsigned kJerseyPerPackTeam = 4;              /* 2 copied (home / away) + spare */
 static const unsigned kStockSched = 1291;
 static bool g_hooked = false;
 
@@ -2894,7 +2919,8 @@ static int hook_transform(const unsigned char* in, size_t n, int writing, unsign
             caps[i] = c > kStockSched && r <= kStockSched ? kStockSched : c;
         }
     } else { caps[0] = room_cap(kRoomJersey); caps[1] = room_cap(kRoomSched + 8); caps[2] = room_cap(kRoomSched); }
-    if ((!writing && (nhl_roster_convert || nhl_roster_names || !g_pack_equip.empty() || !g_pack_jerseys.empty() || !g_team_edits.empty())) || nhl_more_leagues || nhl_more_teams) {   /* [#330-#333] fit, league
+    if ((!writing && (nhl_roster_convert || nhl_roster_names || !g_pack_equip.empty() || !g_pack_jerseys.empty() || !g_team_edits.empty())) ||
+        (writing && nhl_roster_save32) || nhl_more_leagues || nhl_more_teams) {   /* [#330-#333] fit, league
                                                                          fields, stock team names, the season converter */
         std::vector<uint8_t> db; uint32_t dbsize = 0;
         if (!roster_db(in, n, db, dbsize)) { printf("[roster] %s: not converted (%s)\n", what, nhl_roster_last_error); return 0; }
@@ -2907,6 +2933,7 @@ static int hook_transform(const unsigned char* in, size_t n, int writing, unsign
             }
         }
         if (writing) {
+            if (nhl_roster_save32 && nhl_roster_save32(db, dbsize) > 0) changed = 1;   /* [#355] */
             if (nhl_more_leagues && nhl_leagues_save(db, dbsize) > 0) changed = 1;
             if (nhl_more_teams && nhl_teams_save(db, dbsize) > 0) changed = 1;
         } else {
@@ -2950,7 +2977,9 @@ extern "C" void nhl_roster_boot(void)
         printf("[boot] more jersey slots: unexpected room table {%u, %u} {%u, %u}, left as is\n", id, cap, s1, s2);
         return;   /* not the 1.01 program: no resizing either */
     }
-    if (on) put_be32(vm_base + kRoomJersey + 4, kMoreCap);
+    /* team packs (nhl_teampacks_boot ran first): each pack team adds its home / away jerseys, so
+     * the room grows with them (KHL + Example League on a 32-team roster: 877 + 78) */
+    if (on) put_be32(vm_base + kRoomJersey + 4, kMoreCap + kJerseyPerPackTeam * (unsigned)g_pack_teams.size());
     if (const char* s = getenv("NHL_SCHEDULE_ROWS")) {
         const unsigned rows = (unsigned)strtoul(s, nullptr, 10);
         if (rows >= 1291 && rows <= 4000) {
