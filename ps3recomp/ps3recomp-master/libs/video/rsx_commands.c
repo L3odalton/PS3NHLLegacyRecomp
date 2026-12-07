@@ -429,8 +429,18 @@ static void rsx_idx_split_dbg(const rsx_state* state, u32 method, u32 data)
 
 int rsx_process_method(rsx_state* state, u32 method, u32 data)
 {
-    if (s_idx_pend && method != NV4097_DRAW_INDEX_ARRAY) { rsx_idx_split_dbg(state, method, data); rsx_idx_flush(); }
-    if (s_arr_pend && method != NV4097_DRAW_ARRAYS) rsx_arr_flush();
+    /* [NHL local patch] A fence (NV406E SET_REFERENCE, 0x0050) does not end a pending
+     * draw: it changes no draw state. The title's ring allocator puts one at the end of
+     * each command segment, and when a segment ends inside a mesh the list reached the
+     * backend in two pieces split mid-triangle, both converted per index on the CPU
+     * (Detroit arena: a 17856-index mesh as 32 + 17824, ~19 ms per piece, a long frame
+     * each time). RSX_COALESCE_ACROSS_REF=0 restores the flush. */
+    { static int keep = -1;
+      if (keep < 0) { const char* e = getenv("RSX_COALESCE_ACROSS_REF"); keep = e ? atoi(e) : 1; }
+      if (!(keep && method == 0x0050)) {
+          if (s_idx_pend && method != NV4097_DRAW_INDEX_ARRAY) { rsx_idx_split_dbg(state, method, data); rsx_idx_flush(); }
+          if (s_arr_pend && method != NV4097_DRAW_ARRAYS) rsx_arr_flush();
+      } }
     /* RSX_TRACE=<N>: trace the first N methods (bare "1" keeps the old 250).
      * The fixed 250 was spent entirely on boot-time setup, so the methods around
      * the first real draw -- exactly the ones worth seeing -- were never traced. */
