@@ -1493,7 +1493,10 @@ static void pad_poll_backend(void)
     if (!pad_no_gamepad()) pad_poll_sdl2();
 #endif
 #ifdef _WIN32
-    if (!s_host_state[0].connected) pad_poll_keyboard();
+    /* The keyboard marks port 0 connected itself; normally the pad sweep
+     * above resets that every time, but with PAD_NO_GAMEPAD nothing does,
+     * so the keyboard is polled unconditionally then. */
+    if (pad_no_gamepad() || !s_host_state[0].connected) pad_poll_keyboard();
 #endif
     /* #343: what this sweep saw down joins the latch (the XInput / Sony /
      * keyboard paths are sampled here; SDL pads were also latched every 4 ms
