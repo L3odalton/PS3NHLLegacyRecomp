@@ -114,6 +114,17 @@ static SDL_GameController* s_sdl_controllers[PAD_MAX_HOST_PORTS];
 static int s_sdl_inited = 0;
 #endif
 
+/* PAD_NO_GAMEPAD=1: open no controller at all (no SDL, XInput or Sony HID
+ * reader), so the keyboard drives port 0. Controllers are read whether or
+ * not the window has focus, so with two instances on one machine one pad
+ * would steer both; this leaves the pad to the other instance. */
+static int pad_no_gamepad(void)
+{
+    static int off = -1;
+    if (off < 0) off = getenv("PAD_NO_GAMEPAD") ? 1 : 0;
+    return off;
+}
+
 /* ---------------------------------------------------------------------------
  * XInput backend
  * -----------------------------------------------------------------------*/
@@ -1213,6 +1224,11 @@ static int sdl_primary_wanted(void)
 
 static void pad_init_backend(void)
 {
+    if (pad_no_gamepad()) {
+        printf("[cellPad] input: keyboard only (PAD_NO_GAMEPAD)\n");
+        fflush(stdout);
+        return;
+    }
     if (!s_sdl_thread && !s_sony_hotplug && sdl_primary_wanted()) {
         s_pad_sdl_primary = 1;
         InterlockedExchange(&s_sdl_ok, 0);
@@ -1469,10 +1485,12 @@ static void pad_poll_backend(void)
     for (int _i = 0; _i < PAD_MAX_HOST_PORTS; _i++) s_data_fresh[_i] = 1;
 
 #if PAD_BACKEND_XINPUT
-    if (!s_pad_sdl_primary) pad_poll_xinput();   /* #326: SDL owns Xbox pads too */
-    pad_merge_ext();
+    if (!pad_no_gamepad()) {
+        if (!s_pad_sdl_primary) pad_poll_xinput();   /* #326: SDL owns Xbox pads too */
+        pad_merge_ext();
+    }
 #elif PAD_BACKEND_SDL2
-    pad_poll_sdl2();
+    if (!pad_no_gamepad()) pad_poll_sdl2();
 #endif
 #ifdef _WIN32
     if (!s_host_state[0].connected) pad_poll_keyboard();

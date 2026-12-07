@@ -299,6 +299,20 @@ int32_t sys_net_bnet_socket(int32_t domain, int32_t type, int32_t protocol)
 
     host_socket_t fd = socket(AF_INET, host_type, (type >= SYS_NET_SOCK_DGRAM_P2P) ? 0 : protocol);
     if (fd == HOST_INVALID_SOCKET) return host_fail();
+#ifdef _WIN32
+    if (host_type == SOCK_DGRAM) {
+        /* Windows reports an ICMP port-unreachable for an earlier sendto as
+         * WSAECONNRESET on the next recvfrom of the UDP socket. A console's
+         * stack does not, and a title's game socket then sees a "reset"
+         * whenever its peer or relay is not listening yet. Turn it off. */
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+        BOOL report = FALSE;
+        DWORD got = 0;
+        WSAIoctl(fd, SIO_UDP_CONNRESET, &report, sizeof(report), NULL, 0, &got, NULL, NULL);
+    }
+#endif
 
     int slot = alloc_slot(fd);
     if (slot < 0) {
@@ -383,12 +397,49 @@ int32_t sys_net_bnet_close(int32_t s)
     return 0;
 }
 
+/* PS3_NET_PORT_MAP=<guest>:<host>[,<guest>:<host>...]: bind a different host
+ * port when the title binds one of the listed ports. A title's fixed port
+ * (NHL Legacy's game socket on UDP 3659) then does not clash when two
+ * instances run on one machine. getsockname reports the host port, so a
+ * title that asks it what it got announces the right port to its server
+ * (NHL Legacy does: its network info then carries 3669). A title that
+ * announces the port it asked for needs a relay that answers the observed
+ * source address. Unset: no change in behaviour. */
+#define PORT_MAP_MAX 8
+static uint16_t map_bind_port(uint16_t guest_port)
+{
+    static int loaded = 0, n = 0;
+    static uint16_t from[PORT_MAP_MAX], to[PORT_MAP_MAX];
+    if (!loaded) {
+        loaded = 1;
+        const char* v = getenv("PS3_NET_PORT_MAP");
+        while (v && *v && n < PORT_MAP_MAX) {
+            char* end;
+            unsigned long g = strtoul(v, &end, 10);
+            if (*end != ':') break;
+            unsigned long h = strtoul(end + 1, &end, 10);
+            if (g == 0 || g > 65535 || h == 0 || h > 65535) break;
+            from[n] = (uint16_t)g;
+            to[n] = (uint16_t)h;
+            printf("[sys_net] PS3_NET_PORT_MAP: bind %lu -> %lu\n", g, h);
+            n++;
+            if (*end != ',') break;
+            v = end + 1;
+        }
+    }
+    for (int i = 0; i < n; i++)
+        if (from[i] == guest_port) return to[i];
+    return guest_port;
+}
+
 int32_t sys_net_bnet_bind(int32_t s, const sys_net_sockaddr* addr, uint32_t addrlen)
 {
     (void)addrlen;
     struct sockaddr_in a;
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
     if (read_sockaddr(EA(addr), &a)) return fail(SYS_NET_EINVAL);
+    if (!s_sockets[s].p2p && a.sin_port)
+        a.sin_port = htons(map_bind_port(ntohs(a.sin_port)));
     if (s_sockets[s].p2p) {
         /* P2P sockets live on this instance's P2P port (PS3_NET_P2P_PORT,
          * default 3658), whatever port the title names: that is the port psnr
