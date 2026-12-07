@@ -120,3 +120,27 @@ extern "C" void nhl_online_boot(void)
     memcpy(vm_ptr8(kSlot + kOffExp), exp.data(), exp.size());
     printf("[online] trusting self-hosted authority \"%s\"\n", kv["common_name"].c_str());
 }
+
+/* The all-star game of an online league.
+ *
+ * Before a game, func_00218774(r3, team r4) checks each team's organisation
+ * roster (LEAGUELOGIC::OrgRosterBrain: at least 18 skaters and 2 goalies, the
+ * lines complete) and, when it fails, has the roster fixed (func_001CA938).
+ * In an online league (the byte at 0x0240BD24 set) that roster is built from
+ * the cached player records whose team is the team (func_0021DCB4: player
+ * +0x66). The two all-star teams, 60 and 61, own no players - their players
+ * stay with their clubs - so the check finds none, and the fixer then works on
+ * the team's farm-club roster brain, which an all-star team (no AHL affiliate)
+ * does not have: it writes through a NULL pointer, the game teams stay empty
+ * and the simulation never ends. The all-star roster the game plays with
+ * comes whole from the server (team/60/roster, team/61/roster), so for these
+ * two teams the check is skipped in online leagues. Hook: tools/nhl_hooks.py
+ * ALLSTAR-ROSTER at the entry of func_00218774. */
+extern "C" int nhl_online_skip_roster_check(uint32_t team)
+{
+    if (vm_base[0x0240BD24] == 0) return 0;   /* offline league: the stock path */
+    if (team != 60 && team != 61) return 0;
+    fprintf(stderr, "[online] all-star team %u: organisation roster check skipped\n", team);
+    fflush(stderr);
+    return 1;
+}

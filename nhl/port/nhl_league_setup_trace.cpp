@@ -39,6 +39,18 @@
  *            for arenas from 30 on (the all-star arena) with the cached ids.
  *   which 14 func_0020E2D0(request r3, reply r4): the reply of
  *            arena/info?arenaId=N arrived (request +4 id, reply +0x18 records).
+ *   which 15 func_0021B048: a single game is set up (the game teams are filled,
+ *            then the home arena is looked up).
+ *   which 16 func_002A1A70(game team r3, r4, r5, r6, r7): a player is added
+ *            to a game team (the teams are filled before 15). The last lines
+ *            of 15/16 are kept and printed when an arena from 30 on is looked
+ *            up (the all-star game), so they show that game and the ones
+ *            before it.
+ *   which 17 func_00218774 at 0x00218864 (after func_001BA864): the roster
+ *            check before a game. Skaters r24-r23 >= 18, goalies r25-r26
+ *            >= 2, r27 == 0 and state r3 5 or 6 pass; else the roster is
+ *            fixed (func_001CA938 when the byte at 0x0240BD24 is set).
+ *            Teams from 60 on always, the first 8 others.
  *
  * For 2-4 the settings part of the league definition (+0x250 .. +0x347) is
  * dumped, with the modes the front end's league creator was built with. Every
@@ -50,6 +62,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 #include "ppu_context.h"
 
@@ -117,6 +130,9 @@ void dump_definition(const char* what, uint32_t def, uint32_t lr)
         fprintf(stderr, "\n");
     }
 }
+
+std::string game_lines;   /* lines of hooks 15/16 for the game being set up */
+int game_count = 0;
 
 }   // namespace
 
@@ -291,6 +307,34 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         fflush(stderr);
         return;
     }
+    case 15: {  /* func_0021B048: a single game is set up */
+        game_count++;
+        char b[160];
+        snprintf(b, sizeof b, "[league] game setup %d: r3 %08X r4 %08X r5 %08X r6 %08X lr=%08X\n", game_count,
+                 (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4], (uint32_t)ctx->gpr[5], (uint32_t)ctx->gpr[6], lr);
+        game_lines += b;
+        return;
+    }
+    case 16: {  /* func_002A1A70(game team r3, r4, r5, r6, r7): a player is added */
+        char b[200];
+        snprintf(b, sizeof b, "[league]   add player: team %08X r4 %d r5 %d r6 %d (0x%X) r7 %08X lr=%08X\n",
+                 (uint32_t)ctx->gpr[3], (int32_t)ctx->gpr[4], (int32_t)ctx->gpr[5], (int32_t)ctx->gpr[6],
+                 (uint32_t)ctx->gpr[6], (uint32_t)ctx->gpr[7], lr);
+        game_lines += b;
+        if (game_lines.size() > 60000) game_lines.erase(0, game_lines.find('\n', 30000) + 1);   /* keep the last lines */
+        return;
+    }
+    case 17: {  /* func_00218774 after func_001BA864: the roster check before a game */
+        static int s_n = 0;
+        const int32_t team = (int32_t)(uint32_t)ctx->gpr[30];
+        if (team < 60 && s_n >= 8) return;
+        if (team < 60) s_n++;
+        fprintf(stderr, "[league] roster check team %d: r24 %d r23 %d (>=18) r25 %d r26 %d (>=2) r27 %d (==0) state %d (5/6 ok) fixer byte %d\n",
+                team, (int32_t)ctx->gpr[24], (int32_t)ctx->gpr[23], (int32_t)ctx->gpr[25], (int32_t)ctx->gpr[26],
+                (int32_t)ctx->gpr[27], (int32_t)ctx->gpr[3], (int)rd8(0x0240BD24));
+        fflush(stderr);
+        return;
+    }
     case 12: {  /* func_003E49F4(cache r3, arena r4, record r5) */
         const uint32_t cache = (uint32_t)ctx->gpr[3], rec = (uint32_t)ctx->gpr[5];
         fprintf(stderr, "[league] arena store: cache %08X count %d, arena %d, record %08X id %d lr=%08X\n",
@@ -303,6 +347,7 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         const uint32_t cache = (uint32_t)ctx->gpr[3];
         const int arena = (int32_t)ctx->gpr[4];
         if (arena < 30 || !readable(cache)) return;
+        if (!game_lines.empty()) { fputs(game_lines.c_str(), stderr); game_lines.clear(); }
         const int n = (int32_t)rd32(cache + 0x24);
         const uint32_t recs = rd32(cache + 0x20);
         fprintf(stderr, "[league] arena lookup %d: cache %08X count %d ids:", arena, cache, n);

@@ -136,6 +136,21 @@ HOOKS = [
     },
 ]
 
+# Online all-star game (nhl_online.cpp): no organisation roster check for the all-star teams 60/61, which own no
+# players; the fixer it would start writes through the missing farm-club roster brain.
+HOOKS += [
+    {
+        "name": "ALLSTAR-ROSTER",
+        "marker": "[NHL-ALLSTAR]",
+        "func": "void func_00218774(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_online_skip_roster_check(uint32_t team);   /* [NHL-ALLSTAR] */',
+        "edits": [
+            ("void func_00218774(ppu_context* ctx) {",
+             "        if (nhl_online_skip_roster_check((uint32_t)ctx->gpr[4])) return;   /* [NHL-ALLSTAR] hand-added: online all-star teams own no players, nhl_online.cpp */"),
+        ],
+    },
+]
+
 # League set-up trace (nhl_league_setup_trace.cpp, off unless NHL_LEAGUE_SETUP_TRACE=1): the state write, the two
 # offline set-up functions, the online one and the date builder. Read only.
 HOOKS += [
@@ -160,7 +175,22 @@ HOOKS += [
                         # a roster read from the offline league (all-star teams)
                         (11, "func_0021E468"),
                         # online arena cache: store, lookup, and the reply of arena/info?arenaId=N
-                        (12, "func_003E49F4"), (13, "func_003E48D8"), (14, "func_0020E2D0"))
+                        (12, "func_003E49F4"), (13, "func_003E48D8"), (14, "func_0020E2D0"),
+                        # a single game is set up: the game teams and each player added to them
+                        (15, "func_0021B048"), (16, "func_002A1A70"))
+]
+# ... and one inside a function: the roster check before a game (func_00218774, after func_001BA864).
+HOOKS += [
+    {
+        "name": "LEAGUETRACE-17",
+        "marker": "[NHL-LEAGUETRACE]",
+        "func": "void func_00218774(ppu_context* ctx) {",
+        "before_func": 'extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which);   /* [NHL-LEAGUETRACE] */',
+        "edits": [
+            ("ctx->lr = 0x00218864; func_001BA864(ctx); DRAIN_TRAMPOLINE(ctx);",
+             "        nhl_league_setup_trace(ctx, 17);   /* [NHL-LEAGUETRACE] hand-added: diagnostics, off unless NHL_LEAGUE_SETUP_TRACE=1 */"),
+        ],
+    },
 ]
 
 
