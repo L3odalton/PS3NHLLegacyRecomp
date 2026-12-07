@@ -327,15 +327,34 @@ static inline int32_t vm_protect(uint32_t addr, uint32_t size, int read, int wri
  * Simple bump allocator within the stack region.  Each thread gets
  * a fixed-size stack with a guard page at the bottom.
  * -----------------------------------------------------------------------*/
+/* [NHL local patch] Stacks of finished threads are reused. The allocator used to
+ * only bump through the region, so every thread ever created kept its stack: NHL's
+ * HTTP client starts a "SocketLookup" thread (16 KB stack + guard) per request, and
+ * after ~13 000 requests (a few period advances in GM Connected) the 256 MB region
+ * was used up. sys_ppu_thread_create then failed with ENOMEM, no request reached the
+ * server any more and the game showed "EA server not available"
+ * (game_20261207_143650). lv2 frees a thread's stack when the thread is gone, too.
+ * A released stack keeps its guard page and is handed out again for a stack of the
+ * same size. */
+#define VM_STACK_FREE_MAX 1024
+
+typedef struct vm_stack_block {
+    uint32_t base;          /* guard page address */
+    uint32_t total;         /* guard page + stack */
+} vm_stack_block;
+
 typedef struct vm_stack_alloc {
     uint32_t next_addr;     /* next stack base to allocate */
     uint32_t region_end;    /* end of the stack region */
+    uint32_t free_count;    /* released stacks in free_list */
+    vm_stack_block free_list[VM_STACK_FREE_MAX];
 } vm_stack_alloc;
 
 static inline void vm_stack_alloc_init(vm_stack_alloc* sa)
 {
     sa->next_addr  = VM_STACK_BASE;
     sa->region_end = VM_STACK_BASE + VM_STACK_REGION;
+    sa->free_count = 0;
 }
 
 /*
@@ -355,6 +374,16 @@ static inline uint32_t vm_stack_allocate(vm_stack_alloc* sa, uint32_t stack_size
     /* Add a guard page */
     uint32_t total = stack_size + pg;
 
+    /* A released stack of the same size; its guard page is still set. Only the
+     * same size: vm_stack_release knows a stack by the size it was asked for. */
+    for (uint32_t i = 0; i < sa->free_count; i++) {
+        if (sa->free_list[i].total == total) {
+            uint32_t base = sa->free_list[i].base;
+            sa->free_list[i] = sa->free_list[--sa->free_count];
+            return base + pg;
+        }
+    }
+
     if (sa->next_addr + total > sa->region_end)
         return 0; /* out of stack space */
 
@@ -365,6 +394,22 @@ static inline uint32_t vm_stack_allocate(vm_stack_alloc* sa, uint32_t stack_size
     vm_protect(base, pg, 0, 0, 0);
 
     return base + pg; /* skip the guard page */
+}
+
+/*
+ * Give back a stack that vm_stack_allocate returned for stack_size, once no
+ * thread runs on it any more. The caller serializes like for allocation.
+ * Returns 0 when the free list is full (the stack then stays unused).
+ */
+static inline int vm_stack_release(vm_stack_alloc* sa, uint32_t stack_addr, uint32_t stack_size)
+{
+    uint32_t pg = vm_host_page_size();
+    if (stack_addr == 0 || sa->free_count >= VM_STACK_FREE_MAX)
+        return 0;
+    sa->free_list[sa->free_count].base  = stack_addr - pg;
+    sa->free_list[sa->free_count].total = VM_ALIGN_UP(stack_size, pg) + pg;
+    sa->free_count++;
+    return 1;
 }
 
 /* ---------------------------------------------------------------------------

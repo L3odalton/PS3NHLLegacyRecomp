@@ -104,6 +104,15 @@ static int slot_of_tid(uint64_t thread_id)
     return idx;
 }
 
+/* [NHL local patch] Give a slot's guest stack back (vm_stack_release) when the
+ * slot becomes FREE after its thread ran: no guest code runs on it any more.
+ * Must be called under lock. */
+static void release_stack(ppu_thread_info* t)
+{
+    if (t->stack_addr) vm_stack_release(&g_vm_stack_alloc, t->stack_addr, t->stack_size);
+    t->stack_addr = 0;
+}
+
 /* Find thread by ID (see slot_of_tid; 0 is invalid). */
 static ppu_thread_info* find_thread(uint64_t thread_id)
 {
@@ -222,7 +231,7 @@ static void* ppu_host_thread_proc(void* param)
     const int selfclean = info->state == PPU_THREAD_STATE_DETACHED || !info->joinable;
 #ifdef _WIN32
     HANDLE ev = info->finish_event, th = info->host_thread;
-    if (selfclean) { info->finish_event = NULL; info->host_thread = NULL; info->state = PPU_THREAD_STATE_FREE; }
+    if (selfclean) { info->finish_event = NULL; info->host_thread = NULL; release_stack(info); info->state = PPU_THREAD_STATE_FREE; }
     else info->state = PPU_THREAD_STATE_FINISHED;
     table_unlock();
     if (selfclean) {   /* nobody may join it: the slot is reusable from here on */
@@ -234,6 +243,7 @@ static void* ppu_host_thread_proc(void* param)
     SetEvent(ev);
     return 0;
 #else
+    if (selfclean) release_stack(info);
     info->state = selfclean ? PPU_THREAD_STATE_FREE : PPU_THREAD_STATE_FINISHED;
     table_unlock();
     pthread_mutex_lock(&info->finish_mutex);
@@ -510,6 +520,7 @@ int64_t sys_ppu_thread_create(ppu_context* ctx)
                                   (unsigned (__stdcall*)(void*))ppu_host_thread_proc, t,
                                   _initflag, (unsigned*)&t->host_tid);
     if (t->host_thread == NULL) {
+        release_stack(t);
         t->state = PPU_THREAD_STATE_FREE;
         CloseHandle(t->finish_event);
         table_unlock();
@@ -555,6 +566,7 @@ int64_t sys_ppu_thread_create(ppu_context* ctx)
         }
     }
     if (rc != 0) {
+        release_stack(t);
         t->state = PPU_THREAD_STATE_FREE;
         pthread_mutex_destroy(&t->finish_mutex);
         pthread_cond_destroy(&t->finish_cond);
@@ -681,6 +693,7 @@ int64_t sys_ppu_thread_join(ppu_context* ctx)
     pthread_mutex_destroy(&t->finish_mutex);
     pthread_cond_destroy(&t->finish_cond);
 #endif
+    release_stack(t);
     t->state = PPU_THREAD_STATE_FREE;
     table_unlock();
 
@@ -713,6 +726,7 @@ int64_t sys_ppu_thread_detach(ppu_context* ctx)
         pthread_mutex_destroy(&t->finish_mutex);
         pthread_cond_destroy(&t->finish_cond);
 #endif
+        release_stack(t);
         t->state = PPU_THREAD_STATE_FREE;
     } else {
         t->state = PPU_THREAD_STATE_DETACHED;

@@ -324,6 +324,37 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         if (game_lines.size() > 60000) game_lines.erase(0, game_lines.find('\n', 30000) + 1);   /* keep the last lines */
         return;
     }
+    case 18:    /* func_00F41790 at 0x00F4299C: end of a period advance, date check (r31 1 = passed) */
+        fprintf(stderr, "[league] tick end: date check r31 %d, built %d (sp+0x94), stored %d (r5), sp+0x84 %d, sp+0x98 %d\n",
+                (int32_t)ctx->gpr[31], (int32_t)rd32((uint32_t)ctx->gpr[1] + 0x94), (int32_t)ctx->gpr[5],
+                (int32_t)rd32((uint32_t)ctx->gpr[1] + 0x84), (int32_t)rd32((uint32_t)ctx->gpr[1] + 0x98));
+        log_chain(ctx, 6);
+        fflush(stderr);
+        return;
+    case 19:    /* func_00F41790 after func_00E76D00: nonzero = passed */
+    case 20:    /* func_00F41790 after func_00EB34D0 (states/update): nonzero = passed */
+        fprintf(stderr, "[league] tick end: %s returned %d\n", which == 19 ? "func_00E76D00" : "func_00EB34D0 (states/update)",
+                (int32_t)ctx->gpr[3]);
+        fflush(stderr);
+        return;
+    case 21:    /* func_00F41790 before 0x00F4299C: a step of the end of a period advance returned (lr = return address) */
+        fprintf(stderr, "[league] tick end step lr=%08X r3=%d\n", lr, (int32_t)ctx->gpr[3]);
+        fflush(stderr);
+        return;
+    case 22:    /* func_00E6CB4C(cache r3, on r4): the client's game cache is switched on/off (count +0x168, on +0x154) */
+        fprintf(stderr, "[league] game cache %08X %s: count %d on %d range %d..%d lr=%08X\n", (uint32_t)ctx->gpr[3],
+                (ctx->gpr[4] & 0xFF) ? "on" : "off", (int32_t)rd32((uint32_t)ctx->gpr[3] + 0x168), (int)rd8((uint32_t)ctx->gpr[3] + 0x154),
+                (int32_t)rd32((uint32_t)ctx->gpr[3] + 0x32C), (int32_t)rd32((uint32_t)ctx->gpr[3] + 0x330), lr);
+        fflush(stderr);
+        return;
+    case 23: {  /* func_00E6D9B4 returns: 1 = the query was answered from the game cache, no request */
+        static int s_hits = 0;
+        if ((int32_t)ctx->gpr[3] != 0 && ++s_hits > 40) return;
+        fprintf(stderr, "[league] game cache lookup -> %d (r27 %08X on %d) lr=%08X\n", (int32_t)ctx->gpr[3],
+                (uint32_t)ctx->gpr[27], readable((uint32_t)ctx->gpr[27]) ? (int)rd8((uint32_t)ctx->gpr[27] + 0x154) : -1, (uint32_t)ctx->gpr[0]);
+        fflush(stderr);
+        return;
+    }
     case 17: {  /* func_00218774 after func_001BA864: the roster check before a game */
         static int s_n = 0;
         const int32_t team = (int32_t)(uint32_t)ctx->gpr[30];
