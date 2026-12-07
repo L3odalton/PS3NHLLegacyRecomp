@@ -341,6 +341,56 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         fprintf(stderr, "[league] tick end step lr=%08X r3=%d\n", lr, (int32_t)ctx->gpr[3]);
         fflush(stderr);
         return;
+    case 24: {  /* after each call in func_0029FAE4 / func_00392854 / func_00F40D90: which step of the period tasks returned what */
+        fprintf(stderr, "[league] task step lr=%08X r3=%d\n", lr, (int32_t)ctx->gpr[3]);
+        fflush(stderr);
+        return;
+    }
+    case 26:    /* func_0170E6AC after the ResponseError check (0x0170EAC0): nonzero = the reply carried "ResponseError:" */
+    case 27:    /* func_0170E6AC after sending (0x0170EA94): nonzero = the request did not go out (error 2) */
+    case 28: {  /* func_0170E6AC after parsing the reply (0x0170EB3C): sp+0x70 nonzero = the reply was not understood */
+        const uint32_t sp = (uint32_t)ctx->gpr[1];
+        const int32_t code = which == 28 ? (int32_t)rd32(sp + 0x70) : (int32_t)ctx->gpr[3];
+        if (code == 0) return;
+        fprintf(stderr, "[league] request step %d failed: code %d, status %d (sp+0x74)\n", which, code, (int32_t)rd32(sp + 0x74));
+        {   /* the client's team cache (func_003E60E4 looks a team up there): header words and the team ids it holds */
+            const uint32_t cache = rd32(0x0220805Cu);
+            if (readable(cache)) {
+                fprintf(stderr, "[league]   team cache %08X:", cache);
+                for (uint32_t o = 0; o < 0x30; o += 4) fprintf(stderr, " +%02X=%08X", o, rd32(cache + o));
+                const int32_t n = (int32_t)rd32(cache + 0x1C);
+                const uint32_t arr = rd32(cache + 0x18);
+                fprintf(stderr, "\n[league]   team ids:");
+                for (int32_t i = 0; i < n && i < 200 && readable(arr + i * 0xC8); i++) fprintf(stderr, " %d", (int)rd8(arr + i * 0xC8 + 8));
+                fprintf(stderr, "\n");
+            }
+        }
+        const uint32_t bufs[3] = {(uint32_t)rd32(sp + 0x964), (uint32_t)ctx->gpr[24], (uint32_t)ctx->gpr[25]};
+        for (int b = 0; b < 3; b++) {
+            fprintf(stderr, "[league]   buffer %d:", b);
+            for (uint32_t i = 0; i < 300 && readable(bufs[b] + i); i++) {
+                const uint8_t c = rd8(bufs[b] + i);
+                if (c == 0) break;
+                fputc(c >= 32 && c < 127 ? c : '.', stderr);
+            }
+            fputc('\n', stderr);
+        }
+        fflush(stderr);
+        return;
+    }
+    case 29: {  /* entry of func_0012F774: TeamUpdate reply callback, looks the sent team up in the team cache by byte +0xA */
+        const uint32_t rec = rd32((uint32_t)ctx->gpr[3] + 4);
+        fprintf(stderr, "[league] team update callback: record %08X key(+0xA) %d bytes", rec, readable(rec) ? (int)rd8(rec + 0xA) : -1);
+        for (uint32_t i = 0; i < 16 && readable(rec + i); i++) fprintf(stderr, " %02X", rd8(rec + i));
+        fputc('\n', stderr);
+        fflush(stderr);
+        return;
+    }
+    case 25:    /* entry of func_00F36FF4: it clears the online flag 0x02266C4C (no more requests, "EA server not available") */
+        fprintf(stderr, "[league] online flag cleared by func_00F36FF4: r3=%08X r4=%d r5=%d lr=%08X\n",
+                (uint32_t)ctx->gpr[3], (int32_t)ctx->gpr[4], (int32_t)ctx->gpr[5], lr);
+        log_chain(ctx, 16);
+        return;
     case 22:    /* func_00E6CB4C(cache r3, on r4): the client's game cache is switched on/off (count +0x168, on +0x154) */
         fprintf(stderr, "[league] game cache %08X %s: count %d on %d range %d..%d lr=%08X\n", (uint32_t)ctx->gpr[3],
                 (ctx->gpr[4] & 0xFF) ? "on" : "off", (int32_t)rd32((uint32_t)ctx->gpr[3] + 0x168), (int)rd8((uint32_t)ctx->gpr[3] + 0x154),
