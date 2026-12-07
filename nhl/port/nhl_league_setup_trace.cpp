@@ -429,6 +429,21 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         fflush(stderr);
         return;
     }
+    case 40:    /* func_00F1C448 after strcmp: online roster check, server CRC (r31) vs local version (r29) */
+    case 41: {  /* func_00F5D834 before strcmp: tuner check, local "%llu" CRC (r3) vs server VERSION (r4) */
+        const uint32_t a = (uint32_t)ctx->gpr[which == 40 ? 31 : 3];
+        const uint32_t b = (uint32_t)ctx->gpr[which == 40 ? 29 : 4];
+        char sa[80] = "", sb[80] = "";
+        for (int i = 0; i < 79 && readable(a + i) && rd8(a + i); i++) sa[i] = (char)rd8(a + i), sa[i + 1] = 0;
+        for (int i = 0; i < 79 && readable(b + i) && rd8(b + i); i++) sb[i] = (char)rd8(b + i), sb[i + 1] = 0;
+        if (which == 40)
+            fprintf(stderr, "[online] roster check: server CRC \"%s\" local version \"%s\" -> %s\n", sa, sb,
+                    (int32_t)ctx->gpr[3] == 0 ? "match" : "differs");
+        else
+            fprintf(stderr, "[online] tuner check: local \"%s\" server VERSION \"%s\"\n", sa, sb);
+        fflush(stderr);
+        return;
+    }
     case 17: {  /* func_00218774 after func_001BA864: the roster check before a game */
         static int s_n = 0;
         const int32_t team = (int32_t)(uint32_t)ctx->gpr[30];

@@ -247,6 +247,29 @@ HOOKS += [
              "        nhl_league_setup_trace(ctx, 17);   /* [NHL-LEAGUETRACE] hand-added: diagnostics, off unless NHL_LEAGUE_SETUP_TRACE=1 */"),
         ],
     },
+    # Online play: the roster check compares the server's OSDK_ROSTER "CRC" with the local
+    # roster version (func_00F1C448, strings in r31/r29 after strcmp), the tuner check the
+    # local tuner CRC with the server's VERSION_i (func_00F5D834, r3/r4 before strcmp).
+    {
+        "name": "LEAGUETRACE-18",
+        "marker": "[NHL-LEAGUETRACE]",
+        "func": "void func_00F1C448(ppu_context* ctx) {",
+        "before_func": 'extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which);   /* [NHL-LEAGUETRACE] */',
+        "edits": [
+            ("ctx->lr = 0x00F1C4CC; func_00BCA470(ctx); DRAIN_TRAMPOLINE(ctx);",
+             "        nhl_league_setup_trace(ctx, 40);   /* [NHL-LEAGUETRACE] hand-added: diagnostics, off unless NHL_LEAGUE_SETUP_TRACE=1 */"),
+        ],
+    },
+    {
+        "name": "LEAGUETRACE-19",
+        "marker": "[NHL-LEAGUETRACE]",
+        "func": "void func_00F5D834(ppu_context* ctx) {",
+        "before_func": 'extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which);   /* [NHL-LEAGUETRACE] */',
+        "edits": [
+            ("{ uint64_t _a = ctx->gpr[3]; uint64_t _r = _a + (uint64_t)(int64_t)(8); ctx->gpr[3] = _r; }",
+             "        nhl_league_setup_trace(ctx, 41);   /* [NHL-LEAGUETRACE] hand-added: diagnostics, off unless NHL_LEAGUE_SETUP_TRACE=1 */"),
+        ],
+    },
 ]
 
 
