@@ -45,6 +45,7 @@ const char* const kDefaults[][2] = {
     { "VP_NOFIXPROJ", "1" },
     { "NHL_SPU_PRIO", "auto" }, { "NHL_SPU_CORES", "auto" },   // #258: on for >= 8 cores + SMT
     { "NHL_FULLSCREEN", "1" }, { "NHL_VRR", "1" },
+    { "NHL_EDGE_NATIVE", "1" },   // native Edge geometry (#292) for both SPU programs; [video] edge_native = 0 turns it off
     { "PS3_TITLE", "NHL Legacy" },
 };
 
@@ -138,6 +139,8 @@ void nhl_config_load(const char* config)
     };
     std::string user;
     bool frame_cap30 = false;   /* #267 */
+    bool hz60 = false;
+    std::string step_pace;      /* [video] step_pace = <ms>, 0 = off; unset = on with hz60 */
     for (const Kv& e : ini) {
         if (e.val.empty()) continue;
         const std::string k = lower(e.key);
@@ -157,7 +160,8 @@ void nhl_config_load(const char* config)
             /* #256: 60 fps menus & cutscenes = the vblank clock doubled. The game paces its front
              * end / cinematics on two vblanks a frame (and times them by measured dt), so they run at
              * 60 with correct speed; matches keep their fixed 30 Hz tick. */
-            else if (k == "hz60") set_default("RSX_VBLANK_HZ", e.val == "1" ? "119.88" : "59.94");
+            else if (k == "hz60") { hz60 = e.val == "1"; set_default("RSX_VBLANK_HZ", hz60 ? "119.88" : "59.94"); }
+            else if (k == "step_pace") step_pace = e.val;
             else if (k == "frame_cap") frame_cap30 = e.val == "30";
             else if (k == "edge_native") set_default("NHL_EDGE_NATIVE", e.val);     /* #293 */
             else if (k == "no_crowd") set_default("NHL_NO_CROWD", e.val);           /* #295 */
@@ -187,6 +191,12 @@ void nhl_config_load(const char* config)
         const double v = GetEnvironmentVariableA("RSX_VBLANK_HZ", hz, sizeof hz) ? atof(hz) : 59.94;
         set_default("GCM_FLIP_EVERY", v > 90.0 ? "4" : "2");
     }
+
+    /* Step pacing (boot_main.cpp nhl_step_pace): with the doubled vblank clock a match shows up to
+     * 120 frames a second, and the sim steps have to land evenly between them. 3 ms is the margin
+     * the 120 fps runs were measured with. */
+    if (step_pace.empty() ? hz60 : step_pace != "0")
+        set_default("NHL_STEP_PACE", step_pace.empty() ? "3" : step_pace.c_str());
 
     if (!env_set("NHL_NO_DEFAULTS"))
         for (auto& d : kDefaults) set_default(d[0], d[1]);

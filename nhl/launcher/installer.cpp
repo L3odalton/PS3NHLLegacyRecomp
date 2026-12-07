@@ -886,7 +886,7 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary)
     std::string want = active_roster(install_dir);
     const fs::path mod_roster = inst / "mods" / fs::path(widen(want)) / "roster";
     if (!want.empty() && !fs::is_regular_file(mod_roster / "SYS-DATA", ec)) {
-        if (summary) *summary = "roster of '" + want + "' not found -- using your own";
+        if (summary) *summary = "roster of '" + want + "' not found, using your own";
         want.clear();
     }
     // the mod's roster file as last placed: a changed file (an updated mod) is rebuilt

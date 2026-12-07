@@ -196,7 +196,7 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
             sessions.push_back({ file_time(e.path(), true), e.path() });
     }
     std::sort(sessions.begin(), sessions.end(), [](auto& a, auto& b) { return a.first > b.first; });
-    if (sessions.empty()) return "No game logs yet -- play once, then make the report.";
+    if (sessions.empty()) return "No game logs yet. Play once, then create the report.";
 
     SYSTEMTIME st;
     GetLocalTime(&st);
@@ -209,7 +209,7 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
 
     // report.txt
     {
-        std::string r = "NHL Legacy native port -- bug report\n";
+        std::string r = "NHL Legacy native port, bug report\n";
         char b[64];
         snprintf(b, sizeof b, "%04u-%02u-%02u %02u:%02u\n\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
         r += b;

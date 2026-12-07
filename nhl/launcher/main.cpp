@@ -230,7 +230,7 @@ struct App {
     std::thread worker;
     bool fullscreen = true, vrr = true, hz60 = false;   // hz60: #256
     bool cap30 = false;       // [video] frame_cap = 30 (#267)
-    bool edge_native = false; // [video] edge_native = 1 (#293)
+    bool edge_native = true;  // [video] edge_native = 0 turns it off (#293)
     bool no_crowd = false;    // [video] no_crowd = 2 (#295)
     bool frame_skip = false;  // [video] frame_skip = 1 (#342 -> GCM_FLIP_ON_TICK, #340)
     bool ice_bounce = true;   // [video] ice_bounce = 0 turns it off (#298)
@@ -351,7 +351,7 @@ struct App {
         vrr = ini.get("video", "vrr", "1") != "0";
         hz60 = ini.get("video", "hz60", "0") == "1";
         cap30 = ini.get("video", "frame_cap", "0") == "30";
-        edge_native = ini.get("video", "edge_native", "0") == "1";
+        edge_native = ini.get("video", "edge_native", "1") != "0";
         no_crowd = ini.get("video", "no_crowd", "0") != "0";
         frame_skip = ini.get("video", "frame_skip", "0") == "1";
         ice_bounce = ini.get("video", "ice_bounce", "1") != "0";
@@ -384,7 +384,7 @@ struct App {
          * [paths]/[launcher]/[mods]/[env], so the next start asked for a reinstall
          * (install_test, 2026-10-28). Never overwrite what could not be read. */
         if (!ini.load(ini_path().wstring()) && std::filesystem::exists(ini_path())) {
-            status = "Could not read nhl_settings.ini -- video setting not saved, try again.";
+            status = "Could not read nhl_settings.ini. The setting was not saved.";
             crashed = false;
             return;
         }
@@ -411,22 +411,23 @@ struct App {
         ini.save(ini_path().wstring(), "; NHL Legacy native settings. Written by NHLLauncher; hand edits are kept.");
     }
 
-    // #267 presets. Low-end = the lightest load on both CPU and GPU.
+    // Presets. Standard and High refresh differ only in the frame clock; Low-end is the lightest
+    // load on both CPU and GPU.
+    void preset_quality(bool high_refresh)
+    {
+        cap30 = false; hz60 = high_refresh; rscale = 0; shadow = 1; fx = 2;
+        msaa = 2; aniso = 4; edge_native = true; no_crowd = false; frame_skip = false;
+    }
     void preset_low()
     {
         cap30 = true; hz60 = false; rscale = 1; shadow = 0; fx = 0;
         msaa = 0; aniso = 0; edge_native = true; frame_skip = true;
     }
-    void preset_default()
-    {
-        cap30 = false; hz60 = false; rscale = 0; shadow = 1; fx = 2;
-        msaa = 2; aniso = 4; edge_native = false; no_crowd = false; frame_skip = false;
-    }
     const char* preset_name() const
     {
-        if (!cap30 && !hz60 && rscale == 0 && shadow == 1 && fx == 2 && msaa == 2 && aniso == 4 && !edge_native && !no_crowd
+        if (!cap30 && rscale == 0 && shadow == 1 && fx == 2 && msaa == 2 && aniso == 4 && edge_native && !no_crowd
             && !frame_skip)
-            return "Default quality";
+            return hz60 ? "High refresh" : "Standard";
         if (cap30 && !hz60 && rscale == 1 && shadow == 0 && fx == 0 && msaa == 0 && aniso == 0 && edge_native && frame_skip)
             return "Low-end PC";
         return "Custom";
@@ -549,7 +550,7 @@ struct App {
         std::error_code ec;
         crashed = false;
         if (!fs::exists(exe, ec)) { status = "NHLLegacy.exe is missing from " + narrow(install.wstring()); return; }
-        if (audio_busy) { status = "An audio pack is still being made or installed -- press PLAY when it is done."; return; }
+        if (audio_busy) { status = "An audio pack is still in progress. Press PLAY when it is done."; return; }
         // #318: songs in music\EA Trax -> the game's music bank (data\trax), before the compose
         // lays it on top. A failure only costs the extra songs, never the game.
         std::string trax_note;
@@ -719,13 +720,14 @@ void draw_setup(App& app, float W)
     const float cw = std::min(px(860), W - px(144)), inner = cw - px(44);
     heading("SET UP YOUR GAME");
     ui::para(ui::F.body, 17, ui::kDim,
-             "Runs from your own copy of the game. Your original files are only read, never changed. "
-             "You can also drop an ISO, a .pkg or a folder onto this window.", cw);
+             "You need your own copy of the game and its 1.01 update. The files are only read. You can "
+             "also drop an ISO, a .pkg or a folder on this window.", cw);
     ui::gap(16);
 
     ui::begin_card(cw);
     step_title(1, "YOUR GAME", app.game_err.empty());
-    ui::para(ui::F.body, 16, ui::kDim, "Your own NHL Legacy Edition disc (US BLUS31540 or Europe BLES02153): a decrypted ISO or an extracted folder.", inner);
+    ui::para(ui::F.body, 16, ui::kDim, "NHL Legacy Edition for PS3, US (BLUS31540) or Europe (BLES02153), as a decrypted ISO or an "
+             "extracted folder.", inner);
     ui::gap(4);
     source_row(app, "game", app.game, sizeof app.game, true, inner);
     ui::gap(2);
@@ -736,9 +738,10 @@ void draw_setup(App& app, float W)
     ui::begin_card(cw);
     step_title(2, "UPDATE 1.01", app.update_err.empty());
     ui::para(ui::F.body, 16, ui::kDim,
-             "The update package (US UP0006-BLUS31540_00-NHL16NTSCPATCH01...pkg or Europe "
-             "EP0006-BLES02153_00-NHL16PALPATCH001...pkg), or an installed update folder such as RPCS3's "
-             "dev_hdd0\\game\\BLUS31540 or BLES02153 (mod files in it move to the Mods page). Either update works with either disc.", inner);
+             "The .pkg (US UP0006-BLUS31540_00-NHL16NTSCPATCH01, Europe "
+             "EP0006-BLES02153_00-NHL16PALPATCH001) or an installed update folder, for example RPCS3's "
+             "dev_hdd0\\game\\BLUS31540. Either update works with either disc. Mod files found in the folder "
+             "go to the Mods page.", inner);
     ui::gap(4);
     source_row(app, "update", app.update, sizeof app.update, false, inner);
     ui::gap(2);
@@ -863,7 +866,7 @@ void draw_play(App& app, ImVec2 o, float W, float H)
 
     std::string sub = std::string(kScale[app.rscale].label) + ", " + kMsaa[app.msaa].label + " MSAA";
     if (app.cap30) sub += ", 30 fps cap";
-    else if (app.hz60) sub += ", 60 fps menus";
+    else if (app.hz60) sub += ", up to 120 fps";
     ImVec2 gp = at(72, 514);
     ui::text(d, ui::F.body, px(16), gp, ui::kDim, "Graphics:  ");
     gp.x += ui::text_size(ui::F.body, px(16), "Graphics:  ").x;
@@ -888,74 +891,70 @@ void draw_graphics(App& app, float cw)
 {
     heading("GRAPHICS");
     bool changed = false;
-    const float tw = (cw - px(14)) * 0.5f;
+    ui::para(ui::F.body, 15, ui::kDim, "Changes take effect the next time you press PLAY.", cw);
+    ui::gap(10);
+    const float tw = (cw - px(28)) / 3.0f;
     app.focus_here();
-    if (ui::tile("Default quality", "Your screen's resolution, sharper shadows, 4x MSAA",
-                 strcmp(app.preset_name(), "Default quality") == 0, ImVec2(tw, px(84)),
-                 "Native resolution, sharper shadows, full-resolution lighting and effects, 4x MSAA and 16x texture "
-                 "filtering.")) { app.preset_default(); changed = true; }
-    ImGui::SameLine(0, px(14));
-    if (ui::tile("Low-end PC", "30 fps, 720p, the lightest load", strcmp(app.preset_name(), "Low-end PC") == 0,
+    if (ui::tile("High refresh", "Up to 120 fps in matches", strcmp(app.preset_name(), "High refresh") == 0,
                  ImVec2(tw, px(84)),
-                 "30 fps cap, 720p, PS3 shadows and effects, no MSAA or anisotropic filtering, fast player geometry, "
-                 "skip repeated frames. "
-                 "If a weak GPU still struggles, try 480p or 360p under Render resolution.")) { app.preset_low(); changed = true; }
+                 "Standard plus High frame rate. For a 120 Hz or VRR screen and a fast PC.")) { app.preset_quality(true); changed = true; }
+    ImGui::SameLine(0, px(14));
+    if (ui::tile("Standard", "Up to 60 fps, native resolution", strcmp(app.preset_name(), "Standard") == 0,
+                 ImVec2(tw, px(84)),
+                 "Native resolution, 4x MSAA, 16x texture filtering, high shadows, "
+                              "full-resolution effects. Up to 60 fps.")) { app.preset_quality(false); changed = true; }
+    ImGui::SameLine(0, px(14));
+    if (ui::tile("Low-end PC", "30 fps, 720p, lowest load", strcmp(app.preset_name(), "Low-end PC") == 0,
+                 ImVec2(tw, px(84)),
+                 "30 fps cap, 720p, PS3 shadows and effects, no MSAA, no texture filtering. "
+                              "For 4-core CPUs and handhelds. Still too slow? Set Render resolution to "
+                              "480p or 360p.")) { app.preset_low(); changed = true; }
 
     ui::section("DISPLAY");
     changed |= ui::toggle_row("Fullscreen", &app.fullscreen,
-                              "Plays fullscreen. F11 switches between fullscreen and a window in the game.", cw);
+                              "F11 toggles it in game.", cw);
     changed |= ui::toggle_row("Variable refresh rate", &app.vrr,
-                              "FreeSync / G-SYNC. Turn VRR off on a fixed-refresh screen.", cw);
-    changed |= ui::toggle_row("60 fps menus and cutscenes", &app.hz60,
-                              "Menus, intros and cutscenes run at 60 instead of 30, and matches feel more responsive. "
-                              "Gameplay itself stays at the game's 30 Hz. Best with VRR or a 120 Hz+ screen.", cw);
+                              "FreeSync / G-SYNC. Turn it off if your screen has neither.", cw);
+    changed |= ui::toggle_row("High frame rate", &app.hz60,
+                              "Matches at up to 120 fps, menus and cutscenes at 60. Needs a 120 Hz or VRR "
+                              "screen and about twice the CPU and GPU power.", cw);
 
     ui::section("PERFORMANCE");
-    changed |= ui::toggle_row("Cap the frame rate at 30", &app.cap30,
-                              "For slow CPUs. The game logic runs at 30 anyway; in matches it draws extra frames in "
-                              "between. Capping frees CPU time on 4-core / older CPUs (Steam Deck). Applies when you "
-                              "press PLAY.", cw);
+    changed |= ui::toggle_row("Cap at 30 fps", &app.cap30,
+                              "Locks the game to 30 fps. For 4-core CPUs and handhelds.", cw);
     changed |= ui::toggle_row("Fast player geometry", &app.edge_native,
-                              "For slow CPUs. Prepares the player models with much faster code, for more speed in "
-                              "matches on 4-core / older CPUs (Steam Deck). Applies when you press PLAY.", cw);
+                              "Player models are processed by native code instead of the translated PS3 "
+                              "routine. Less CPU load in matches. Leave it on.", cw);
     changed |= ui::toggle_row("No crowd", &app.no_crowd,
-                              "For slow CPUs. Removes the fans and their seats from the arena for more speed in "
-                              "matches, and most of all in the crowd shots before a game. The stands look empty. "
-                              "Applies when you press PLAY.", cw);
+                              "Empty stands. Saves CPU time, mostly in the crowd shots before a game.", cw);
     changed |= ui::toggle_row("Skip repeated frames", &app.frame_skip,
-                              "For CPUs that are a little too slow (Steam Deck). The game only draws a frame when it has "
-                              "something new to show, so matches that ran slightly slow reach full speed and look "
-                              "smoother. No effect on fast PCs. Applies when you press PLAY.", cw);
+                              "Skips frames that would show the same game state again. Helps CPUs that "
+                              "can't quite hold full speed. Does nothing on a fast PC.", cw);
 
     ui::section("QUALITY");
     static const std::vector<const char*> scale = labels_of(kScale), shadow = labels_of(kShadow), fx = labels_of(kFx),
                                           msaa = labels_of(kMsaa), aniso = labels_of(kAniso);
     changed |= ui::choice_row("Render resolution", &app.rscale, scale.data(), (int)scale.size(),
-                              "Native renders the game at your screen's resolution (the PS3 used 720p). Above native "
-                              "looks even smoother but costs more GPU. If a weak GPU struggles, try 480p or 360p. "
-                              "Applies when you press PLAY.", cw);
+                              "Native is your screen's resolution. The PS3 ran at 720p. Try 480p or 360p "
+                              "on a weak GPU.", cw);
     changed |= ui::choice_row("Shadow quality", &app.shadow, shadow.data(), (int)shadow.size(),
-                              "Sharper player and stick shadows (bigger shadow maps).", cw);
+                              "Shadow map size for players and sticks.", cw);
     changed |= ui::choice_row("Lighting and effects", &app.fx, fx.data(), (int)fx.size(),
-                              "The game computes player lighting, glow and depth of field at half or quarter "
-                              "resolution; higher settings render them sharper. Costs GPU time.", cw);
+                              "Resolution of player lighting, glow and depth of field. The PS3 used half "
+                              "and quarter size.", cw);
     changed |= ui::choice_row("Anti-aliasing (MSAA)", &app.msaa, msaa.data(), (int)msaa.size(),
-                              "Smooths edges in the 3D scene, including the glass and net. The PS3 used 2x. Higher "
-                              "costs GPU time; drop it if the game slows down. Applies when you press PLAY.", cw);
+                              "Smooths edges, glass and net included. The PS3 used 2x.", cw);
     changed |= ui::choice_row("Texture filtering", &app.aniso, aniso.data(), (int)aniso.size(),
-                              "Anisotropic filtering keeps the ice, boards and jerseys sharp at a distance and at "
-                              "angles. Very cheap on most GPUs; lower it on weak ones (Steam Deck) if needed. Applies "
-                              "when you press PLAY.", cw);
+                              "Keeps ice, boards and jerseys sharp at flat angles. Costs almost nothing.", cw);
     changed |= ui::toggle_row("Ice light on players", &app.ice_bounce,
-                              "Light bouncing up from the ice onto the players' jerseys and gear, as on the PS3. Off "
-                              "gives darker, flatter jerseys (a matter of taste). Applies when you press PLAY.", cw);
+                              "Light bouncing off the ice onto jerseys and gear, as on the PS3. Off looks "
+                              "darker and flatter.", cw);
 
     ui::section("AUDIO");
     static const char* const um_gain[] = { "Game default", "Loud (+6 dB)", "Louder (+12 dB)", "Loudest (+18 dB)" };
     changed |= ui::choice_row("Your music volume", &app.um_gain, um_gain, 4,
-                              "Volume of your own songs, goal horns and goal songs from the music folder (Custom "
-                              "Audio). The game plays them much quieter than its own sounds. Applies when you press "
-                              "PLAY.", cw);
+                              "Volume of your own songs, goal horns and goal songs. The game plays them "
+                              "quieter than its own audio.", cw);
     if (changed) app.save_video();
     ui::gap(20);
 }
@@ -966,41 +965,39 @@ void draw_patch(App& app, float cw)
 {
     heading("GAME PATCH");
     bool changed = false;
+    ui::para(ui::F.body, 15, ui::kDim, "Changes take effect the next time you press PLAY.", cw);
     app.focus_here();
     ui::section("GAME");
     changed |= ui::toggle_row("Skip the intro", &app.skip_intro,
-                              "Goes straight to the main menu: no intro video, legal screen, Press Start or autosave "
-                              "notice (autosave stays on). From Puck Peak's RPCS3 patch. Applies when you press PLAY.", cw);
+                              "Boots to the main menu. No intro video, legal screen, Press Start or "
+                              "autosave notice. Autosave stays on. From Puck Peak's RPCS3 patch.", cw);
 
     ui::section("TEAMS AND ROSTERS");
     changed |= ui::toggle_row("More jersey slots", &app.jersey_cap,
-                              "Rosters hold 1000 jerseys instead of 749. Your roster files stay the normal size and "
-                              "keep working on RPCS3 and a PS3, unless you go past 749 jerseys (that roster then "
-                              "needs the matching RPCS3 patch). Applies when you press PLAY.", cw);
+                              "1000 jerseys per roster instead of 749. Rosters with up to 749 still work "
+                              "on RPCS3 and a PS3. Above that they need the matching RPCS3 patch.", cw);
     changed |= ui::toggle_row("32 teams (Puck Peak)", &app.team32,
-                              "Puck Peak's 32-team patch built in: Seattle and Vegas in Season and Be a GM, and the "
-                              "real calendar of the chosen season. Your roster is converted as it loads (Seattle and "
-                              "Vegas in slots 30 / 31, Coachella Valley and Henderson as custom teams). Season and Be a "
-                              "GM saves made with it need it on. Applies when you press PLAY.", cw);
+                              "Puck Peak's 32-team patch. Adds Seattle and Vegas to Season and Be a GM, "
+                              "with the real schedule of the chosen season. Rosters are converted on load: "
+                              "Seattle and Vegas go to slots 30 and 31, Coachella Valley and Henderson "
+                              "become custom teams. Saves made with this on need it on.", cw);
     static const char* const t32_seasons[] = { "2021-22", "2022-23", "2023-24", "2024-25", "2025-26", "2026-27" };
     changed |= ui::choice_row("32 teams: season", &app.team32_season, t32_seasons, 6,
-                              "The season the game shows with 32 teams on: the year in the menus, players' ages and "
-                              "contract years. Pick the season your roster is for. Applies when you press PLAY.", cw);
+                              "Sets the year in the menus, player ages and contract years. Pick the season "
+                              "your roster was made for.", cw);
     changed |= ui::toggle_row("Stock team names", &app.stock_names,
-                              "Gives every team of a custom roster the game's own full name back as it loads (NHL, AHL, "
-                              "Europe, juniors, national teams), so names show in game when a roster renamed them. "
-                              "Cities, abbreviations and logos stay the roster's; your own custom teams keep their "
-                              "names. The roster keeps the stock names if you save it. "
-                              "Applies when you press PLAY.", cw);
+                              "Puts the game's full team names back when a custom roster loads (NHL, AHL, "
+                              "Europe, juniors, national teams). Use it if a roster renamed teams and the "
+                              "names are missing in game. Cities, abbreviations, logos and your own custom "
+                              "teams are left alone. Saving the roster keeps the stock names.", cw);
 
     ui::section("MODDING");
     changed |= ui::toggle_row("More leagues (for modders)", &app.more_leagues,
-                              "Lets a roster put teams in 10 new leagues (league ids 22-31; 16-21 are the game's own "
-                              "groups). Each new league that has teams shows in Play Now after Custom Teams. Names: "
-                              "league_names = 22=Name;23=Name under [game] in nhl_settings.ini (default LEAGUE 22 "
-                              "...). Rosters stay normal unless a team is in a new league; such a roster then needs "
-                              "this on. A team pack mod (like the KHL example) turns this on by itself and also "
-                              "plays its league in Season. Applies when you press PLAY.", cw);
+                              "Opens league ids 22-31 for rosters (16-21 are used by the game). A new "
+                              "league with teams shows in Play Now after Custom Teams. Name them under "
+                              "[game] in nhl_settings.ini: league_names = 22=Name;23=Name. A roster that "
+                              "uses a new league needs this on. Team pack mods like the KHL example turn "
+                              "it on themselves and add their league to Season.", cw);
     if (changed) app.save_video();
     ui::gap(20);
 }
@@ -1055,8 +1052,9 @@ void draw_music(App& app, float cw)
 
     ui::section("YOUR MUSIC");
     ui::para(ui::F.body, 16, ui::kDim,
-             "Put songs (mp3, m4a, aac, wav, wma, flac) in the music folder, one sub-folder per playlist. In the game, "
-             "open Custom Audio and give a playlist to Menu Music, your goal song, intermission and the rest.", cw);
+             "Put songs (mp3, m4a, aac, wav, wma, flac) in the music folder, one sub-folder per playlist. "
+             "In the game, open Custom Audio and assign a playlist to menu music, your goal song, "
+             "intermission and so on.", cw);
     ui::gap(12);
     if (ui::button("Open music folder", px(200, 46))) {
         std::error_code ec;
@@ -1088,9 +1086,9 @@ void draw_music(App& app, float cw)
     // #321: share the whole setup as one file.
     ui::section("AUDIO PACKS");
     ui::para(ui::F.body, 16, ui::kDim,
-             "Share your goal horns, goal songs and the rest in one file: Make audio pack saves your music folder and "
-             "your Custom Audio choices as a .nhlaudio file. Drop a .nhlaudio file on this window to install one: its "
-             "songs join your music folder and its Custom Audio choices replace yours (your profile is backed up first).",
+             "An audio pack is your music folder and your Custom Audio choices in one .nhlaudio file. To "
+             "install one, drop it on this window. Its songs are added to your music folder and its Custom "
+             "Audio choices replace yours. Your profile is backed up first.",
              cw);
     ui::gap(12);
     ImGui::BeginDisabled(app.audio_busy || app.game_running);
@@ -1126,7 +1124,7 @@ void draw_music(App& app, float cw)
             const std::string note = std::string(sz) + use;
             bool v = app.pack_pick[i] != 0;
             const std::string id = it.label + "##pack" + std::to_string(i);
-            if (ui::toggle_row(id.c_str(), &v, "Put this playlist (its songs and covers) in the pack.", iw, note.c_str())) app.pack_pick[i] = v;
+            if (ui::toggle_row(id.c_str(), &v, "Include this playlist with its songs and covers.", iw, note.c_str())) app.pack_pick[i] = v;
             if (v) { bytes += it.bytes; songs += it.songs; slots_in += it.slots; }
         }
         ui::gap(6);
@@ -1136,8 +1134,9 @@ void draw_music(App& app, float cw)
         else snprintf(tnote, sizeof tnote, slots_in == 1 ? "1 slot goes with the chosen playlists" : "%d slots go with the chosen playlists", slots_in);
         ImGui::BeginDisabled(!s.has_table || !s.slots);
         ui::toggle_row("Custom Audio choices##packtable", &app.pack_table,
-                       "Which song each Custom Audio slot plays (goal song, goal horn, menu music...). Installing the pack "
-                       "sets these for the other player. Only slots whose songs are in the pack are included.", iw, tnote);
+                       "Which song plays in which Custom Audio slot (goal song, goal horn, menu music...). "
+                       "Whoever installs the pack gets the same assignment. Only slots whose songs are in "
+                       "the pack are included.", iw, tnote);
         ImGui::EndDisabled();
         const bool table = app.pack_table && s.has_table && slots_in > 0;
         const int left_out = s.slots - slots_in;
@@ -1186,9 +1185,9 @@ void draw_music(App& app, float cw)
     // #318: extra songs in Customize EA Sports Trax.
     ui::section("EA TRAX");
     ui::para(ui::F.body, 16, ui::kDim,
-             "Songs in music\\EA Trax join the game's own list in Customize EA Sports Trax, and play in the "
-             "menus like the others. Name a file \"Artist - Title\" if it has no tags. They are added when you press "
-             "PLAY; the first time takes a few seconds per song.", cw);
+             "Songs in music\\EA Trax are added to Customize EA Sports Trax and play in the menus. Name a "
+             "file \"Artist - Title\" if it has no tags. They are added when you press PLAY. The first time "
+             "takes a few seconds per song.", cw);
     ui::gap(12);
     if (ui::button("Open EA Trax folder", px(220, 46))) {
         std::error_code ec;
@@ -1220,8 +1219,8 @@ void draw_mods(App& app, float cw)
     heading("MODS");
     app.refresh_mods();
     ui::para(ui::F.body, 16, ui::kDim,
-             "Drop a mod's .zip, folder or file anywhere on this window to install it. Higher in the list wins when two "
-             "mods change the same file. Changes apply when you press PLAY.", cw);
+             "Drop a mod's .zip, folder or file on this window to install it. If two mods change the same "
+             "file, the one higher in the list wins. Changes take effect the next time you press PLAY.", cw);
     ui::gap(12);
 
     ImGui::BeginDisabled(app.mod_busy);
@@ -1262,8 +1261,8 @@ void draw_mods(App& app, float cw)
         ui::para(ui::F.body_b, 19, ui::kFg, "No mods installed");
         ui::gap(4);
         ui::para(ui::F.body, 16, ui::kDim,
-                 "Drop a mod here, or use Install mod. A mod is laid out like the update (USRDIR\\..., often inside "
-                 "BLUS31540\\) and can bring a roster's SYS-DATA.", cw - px(44));
+                 "Drop a mod here or use Install mod. A mod has the same layout as the update (USRDIR\\..., "
+                 "often inside BLUS31540\\) and can include a roster's SYS-DATA.", cw - px(44));
         ui::end_card();
     }
     int move_i = -1, move_d = 0, drag_i = -1;
@@ -1278,8 +1277,8 @@ void draw_mods(App& app, float cw)
         block_top.push_back(ImGui::GetCursorScreenPos().y);
         const ui::RowAct act = ui::order_row(
             (m.name + "##mod").c_str(), &m.enabled,
-            "Turns this mod on or off. Higher in the list wins when two mods change the same file; drag it, use the "
-            "arrows, Y and the d-pad, or Alt+Up / Alt+Down. Applies when you press PLAY.",
+            "Turns the mod on or off. To reorder, drag it, use the arrows, Y and the d-pad, or Alt+Up / "
+            "Alt+Down.",
             cw, note, i + 1, i > 0, i + 1 < (int)app.mods.size(), &grab, &dragging);
         if (dragging) drag_i = i;
         if (grab) app.grabbed = m.name;
@@ -1290,8 +1289,8 @@ void draw_mods(App& app, float cw)
             bool use = app.roster == m.name;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + px(54));
             if (ui::toggle_row(("Use its roster##" + m.name).c_str(), &use,
-                               "Play with this mod's roster. Turn it off to go back to yours. Your own saved rosters "
-                               "and in-game edits to each roster are kept when you switch.", cw - px(54))) {
+                               "Play with this mod's roster. Off goes back to yours. Saved rosters and "
+                               "in-game edits are kept either way.", cw - px(54))) {
                 app.roster = use ? m.name : "";
                 set_active_roster(app.install.wstring(), app.roster);
             }
@@ -1315,7 +1314,7 @@ void draw_mods(App& app, float cw)
     ui::gap(14);
     const std::string r = "Roster in use: " + (app.roster.empty() ? std::string("your own / the game's") : app.roster);
     ui::para(ui::F.body_b, 17, ui::kFg, r.c_str(), cw);
-    ui::para(ui::F.body, 15, ui::kDim, "Your own saved rosters and in-game edits to each roster are kept when you switch.", cw);
+    ui::para(ui::F.body, 15, ui::kDim, "Saved rosters and in-game edits are kept when you switch.", cw);
     ui::gap(20);
     draw_music(app, cw);
 }
@@ -1348,18 +1347,17 @@ void draw_files(App& app, float cw)
     if (ui::button("Open logs folder", px(190, 48))) open_folder(app.install / "logs");
     ui::gap(16);
     ui::para(ui::F.body, 16, ui::kDim,
-             "Repair runs the install again with your files; anything already in place is checked and skipped. "
-             "Your original files are only read, never changed.", cw);
+             "Repair runs the install again. Files already in place are checked and skipped. Your original "
+             "files are only read.", cw);
 }
 
 void draw_help(App& app, float cw)
 {
     heading("GET HELP");
     static const char* const steps[] = {
-        "In the game, press F9 while the problem is on screen. It saves a capture.",
+        "Press F9 in the game while the problem is on screen. That saves a capture.",
         "Close the game.",
-        "Say what happened below and create the report. It collects the last game logs, your F9 captures, your "
-        "settings and basic PC info into one zip to send.",
+        "Describe what happened below and press Create bug report.",
     };
     for (int i = 0; i < 3; i++) {
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -1373,8 +1371,12 @@ void draw_help(App& app, float cw)
         ui::para(ui::F.body, 17, ui::kFg, steps[i], cw - px(42));
         ui::gap(8);
     }
-    ui::gap(6);
-    ui::para(ui::F.body_b, 16, ui::kDim, "What happened? (which mode or screen, what you did just before)", cw);
+    ui::para(ui::F.body, 15, ui::kDim,
+             "The report is a zip in the logs folder. It holds the latest game logs, your F9 captures, "
+             "your settings and your CPU, GPU, RAM and Windows version. Nothing is uploaded. Attach the "
+             "zip when you report the problem.", cw);
+    ui::gap(10);
+    ui::para(ui::F.body_b, 16, ui::kDim, "What happened? Which mode or screen, and what did you do just before?", cw);
     ui::gap(2);
     ImGui::PushFont(ui::F.body, 17);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, px(12, 10));
@@ -1795,7 +1797,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 app.game_running = false;
                 if (msg.wParam != 0) {
                     app.status = "The game closed with code " + std::to_string((long long)(int)msg.wParam) +
-                                 ". Report a problem packs up the logs to send.";
+                                 ". Use Report a problem to collect the logs.";
                     app.crashed = true;
                 }
                 ShowWindow(g_hwnd, SW_SHOW);

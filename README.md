@@ -96,12 +96,20 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
 | Shadow quality | PS3, High (2x), Ultra (4x) shadow maps |
 | Lighting and effects | PS3 (half/quarter-res), High, Full-resolution glow/DOF/player lighting |
 | Ice light on players | On (as the PS3), or off for flatter jerseys |
-| Display | Fullscreen/window (F11), variable refresh rate (FreeSync/G-SYNC), 60 fps menus and cutscenes |
+| Display | Fullscreen/window (F11), variable refresh rate (FreeSync/G-SYNC), High frame rate |
 
 ### Performance options
-- **Presets**: *Default quality* and *Low-end PC* (30 fps cap, 720p, light settings).
-- **Fast player geometry**: a native replacement for the game's SPU "Edge" geometry jobs,
-  for 4-core and older CPUs (+14-18% in matches on the Deck).
+- **Presets**: *High refresh* (Standard plus
+  High frame rate), *Standard* (up to 60 fps, native resolution) and *Low-end PC* (30 fps cap,
+  720p, light settings).
+- **High frame rate** (`[video] hz60`): doubles the frame clock. Matches run at up to 120 fps,
+  menus and cutscenes at 60. Needs a 120 Hz or VRR screen and a fast CPU and GPU; measured at
+  120 fps in matches at 1440p on a Ryzen 5 9600X with an Arc B580. It also turns on step pacing
+  (`[video] step_pace`, in ms, default 3, `0` = off), which spaces the sim steps evenly between
+  the frames.
+- **Fast player geometry**: a native replacement for the game's SPU "Edge" geometry jobs. On
+  by default; `[video] edge_native = 0` goes back to the translated routine (+14-18% in matches
+  on the Deck with it on).
 - **Frame cap at 30** and **No crowd**, both for slow CPUs.
 - **Skip repeated frames** (v1.0.5, part of the Low-end preset): the GCM flip gate only opens
   after the game's main loop has produced a new update, so a CPU that is slightly too slow no
