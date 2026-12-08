@@ -65,7 +65,7 @@ extern "C" int32_t cellSysutilQueueGuestCallbackArgs(uint32_t opd, const uint64_
 extern "C" const char* np_psnr_online_id(void);
 extern "C" uint32_t cellPad_menu_buttons(void);
 extern "C" volatile int cellPad_guest_mute;                                   /* cellPad.c */
-extern "C" const uint32_t* (*rsx_overlay_frame_hook)(uint32_t* w, uint32_t* h); /* rsx_d3d12_backend.c */
+extern "C" const uint32_t* (*rsx_overlay_frame_hook)(uint32_t* w, uint32_t* h, int* corner); /* rsx_d3d12_backend.c */
 
 namespace {
 
@@ -215,7 +215,11 @@ std::atomic<bool> g_panel_open{ false };
 
 void post_event(int32_t ev, uint32_t ret, const std::string& from, std::vector<uint8_t> data);
 void panel_run(int main_type, bool system);
-std::vector<uint64_t> g_notified;          /* invitations already shown as they came in */
+void toast_show(const std::string& from);
+void toast_hide();
+std::vector<uint64_t> g_notified;          /* invitations already announced as they came in */
+std::map<std::string, ULONGLONG> g_last_toast;   /* sender -> when last announced */
+constexpr ULONGLONG kToastAgainMs = 30000; /* one sender inviting again and again: once per 30 s */
 
 void poll_once()
 {
@@ -262,28 +266,48 @@ void poll_once()
             printf("[npinvite] messages waiting: %zu\n", msgs.size());
         g_inbox = msgs;
     }
-    /* The console notifies of an invitation as it comes in, over whatever
-     * the game shows; accepting it there is what the game reacts to. */
-    bool notify = false;
+    /* The console announces an invitation as it comes in with a small notice
+     * over whatever the game shows; the player opens the list with the PS
+     * button when it suits them (ps_button_watch). */
+    std::string announce;
+    const ULONGLONG now = GetTickCount64();
     for (const Msg& m : g_inbox) {
         bool seen = false;
         for (uint64_t n : g_notified) seen |= (n == m.id);
-        if (!seen && m.main == MAIN_INVITE && !g_panel_open.exchange(true)) {
-            g_notified.push_back(m.id);
-            notify = true;
-            break;
-        }
+        if (seen || m.main != MAIN_INVITE) continue;
+        g_notified.push_back(m.id);
+        auto last = g_last_toast.find(m.from);
+        if (last != g_last_toast.end() && now - last->second < kToastAgainMs) continue;
+        g_last_toast[m.from] = now;
+        announce = m.from;
     }
     const bool told = g_handler != 0;   /* before registration, register_handler reports them all */
     l.unlock();
-    if (notify) {
-        printf("[npinvite] new invitation: showing it\n");
-        std::thread(panel_run, MAIN_INVITE, true).detach();
+    if (!announce.empty() && !g_panel_open) {
+        printf("[npinvite] invitation from %s: notice shown\n", announce.c_str());
+        toast_show(announce);
     }
     if (!told) return;
     /* the console reports a friend coming online or leaving as it happens */
     for (const auto& n : came) { printf("[npinvite] %s is online\n", n.c_str()); post_event(EV_PRESENCE, 0, n, {}); }
     for (const auto& n : went) { printf("[npinvite] %s left\n", n.c_str()); post_event(EV_FRIEND_REMOVED, 0, n, {}); }
+}
+
+/* The PS button (keyboard: Home) opens the invitation list as the system
+ * window, like the console's XMB; pressed again it closes it (panel_run). */
+void ps_button_watch()
+{
+    uint32_t prev = 0;
+    for (;;) {
+        Sleep(30);
+        const uint32_t b = cellPad_menu_buttons();
+        if ((b & ~prev & 16) && !g_panel_open.exchange(true)) {
+            printf("[npinvite] PS button: invitation list opened\n");
+            toast_hide();
+            std::thread(panel_run, MAIN_INVITE, true).detach();
+        }
+        prev = b;
+    }
 }
 
 void start_poller()
@@ -293,6 +317,7 @@ void start_poller()
         std::thread([] {
             for (;;) { poll_once(); Sleep(kPollMs); }
         }).detach();
+        std::thread(ps_button_watch).detach();
     });
 }
 
@@ -321,80 +346,129 @@ void write_user(uint32_t ea, const std::string& name)
     memcpy(gp(ea + NPID_SIZE), name.data(), std::min<size_t>(name.size(), 48)); /* name */
 }
 
-/* ---- the invitation panel -------------------------------------------------- */
-constexpr int PW = 960, PH = 540;
-HDC g_dc;
-HFONT g_big, g_small;
-uint32_t* g_bits;
-uint32_t g_out[2][PW * PH];
-const uint32_t* volatile g_frame;
+/* ---- what is drawn over the game ------------------------------------------- */
+/* Two GDI canvases the renderer copies over the game's finished frame
+ * (rsx_overlay_frame_hook): the invitation list, a 960x540 system window, and
+ * the notice of an invitation that just came in, small in the top right
+ * corner, as the console shows it. The list wins while it is open. */
+struct Canvas {
+    int w, h;
+    HDC dc;
+    uint32_t* bits;
+    std::vector<uint32_t> out[2];
+    int flip;
+};
+constexpr int PW = 960, PH = 540;   /* the list */
+constexpr int TW = 400, TH = 74;    /* the notice */
+constexpr ULONGLONG kToastMs = 6000;
+Canvas g_panel{ PW, PH }, g_toast{ TW, TH };
+std::mutex g_gdi;                   /* the poller draws the notice, the list has its own thread */
+HFONT g_big, g_mid, g_small, g_tiny;
+const uint32_t* volatile g_frame;        /* the list, nullptr = closed */
+const uint32_t* volatile g_toast_frame;
+std::atomic<ULONGLONG> g_toast_until{ 0 };
 
-const uint32_t* panel_frame(uint32_t* w, uint32_t* h)
+const uint32_t* overlay_frame(uint32_t* w, uint32_t* h, int* corner)
 {
-    *w = PW; *h = PH;
-    return g_frame;
+    if (const uint32_t* f = g_frame) { *w = PW; *h = PH; return f; }
+    const uint32_t* t = g_toast_frame;
+    if (t && GetTickCount64() < g_toast_until) { *w = TW; *h = TH; *corner = 1; return t; }
+    return nullptr;
 }
 
-bool panel_init()
+bool canvas_init(Canvas& c)
 {
-    if (g_dc) return true;
     BITMAPINFO bi{};
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-    bi.bmiHeader.biWidth = PW;
-    bi.bmiHeader.biHeight = -PH;
+    bi.bmiHeader.biWidth = c.w;
+    bi.bmiHeader.biHeight = -c.h;
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
     HDC dc = CreateCompatibleDC(nullptr);
-    HBITMAP bmp = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, reinterpret_cast<void**>(&g_bits), nullptr, 0) : nullptr;
+    HBITMAP bmp = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, reinterpret_cast<void**>(&c.bits), nullptr, 0) : nullptr;
     if (!bmp) return false;
     SelectObject(dc, bmp);
     SetBkMode(dc, TRANSPARENT);
-    g_big = CreateFontW(-30, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
-    g_small = CreateFontW(-22, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
-    g_dc = dc;
-    rsx_overlay_frame_hook = panel_frame;
+    c.out[0].resize(size_t(c.w) * size_t(c.h));
+    c.out[1].resize(size_t(c.w) * size_t(c.h));
+    c.dc = dc;
     return true;
 }
 
-void rect(int x, int y, int w, int h, COLORREF c)
+/* the caller holds g_gdi */
+bool overlay_init()
+{
+    static int ok = -1;
+    if (ok >= 0) return ok != 0;
+    auto font = [](int px, int weight) {
+        return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+    };
+    g_big = font(30, FW_SEMIBOLD);
+    g_mid = font(22, FW_SEMIBOLD);
+    g_small = font(22, FW_NORMAL);
+    g_tiny = font(12, FW_BOLD);
+    ok = canvas_init(g_panel) && canvas_init(g_toast);
+    if (ok) rsx_overlay_frame_hook = overlay_frame;
+    return ok != 0;
+}
+
+/* GDI's BGRX into the renderer's RGBA, into the canvas's other buffer */
+const uint32_t* canvas_publish(Canvas& c)
+{
+    GdiFlush();
+    std::vector<uint32_t>& out = c.out[c.flip ^= 1];
+    for (size_t i = 0; i < out.size(); i++) {
+        const uint32_t p = c.bits[i];
+        out[i] = 0xFF000000u | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
+    }
+    return out.data();
+}
+
+void rect(HDC dc, int x, int y, int w, int h, COLORREF c)
 {
     RECT r{ x, y, x + w, y + h };
     HBRUSH b = CreateSolidBrush(c);
-    FillRect(g_dc, &r, b);
+    FillRect(dc, &r, b);
     DeleteObject(b);
 }
 
-void text(int x, int y, const std::string& s, HFONT f, COLORREF c)
+void text(HDC dc, int x, int y, const std::string& s, HFONT f, COLORREF c)
 {
     wchar_t w[256];
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w, 256);
-    SelectObject(g_dc, f);
-    SetTextColor(g_dc, c);
-    TextOutW(g_dc, x, y, w, n > 0 ? n - 1 : 0);
+    SelectObject(dc, f);
+    SetTextColor(dc, c);
+    TextOutW(dc, x, y, w, n > 0 ? n - 1 : 0);
 }
 
-/* A PS3 face button the way the game draws its prompts: a light disc with the
+/* A PS3 button the way the game draws its prompts: a light disc with the
  * symbol in it. Returns the x where the label text starts. */
-int pad_button(int x, int y_mid, bool cross)
+enum class Btn { Cross, Circle, PS };
+int pad_button(HDC dc, int x, int y_mid, Btn which)
 {
     const int r = 12;
     HBRUSH disc = CreateSolidBrush(RGB(225, 228, 232));
-    HGDIOBJ old_brush = SelectObject(g_dc, disc);
-    HGDIOBJ old_pen = SelectObject(g_dc, GetStockObject(NULL_PEN));
-    Ellipse(g_dc, x, y_mid - r, x + 2 * r + 1, y_mid + r + 1);
+    HGDIOBJ old_brush = SelectObject(dc, disc);
+    HGDIOBJ old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, x, y_mid - r, x + 2 * r + 1, y_mid + r + 1);
     HPEN sym = CreatePen(PS_SOLID, 3, RGB(40, 44, 52));
-    SelectObject(g_dc, sym);
+    SelectObject(dc, sym);
     const int cx = x + r, s = 6;
-    if (cross) {
-        MoveToEx(g_dc, cx - s, y_mid - s, nullptr); LineTo(g_dc, cx + s, y_mid + s);
-        MoveToEx(g_dc, cx + s, y_mid - s, nullptr); LineTo(g_dc, cx - s, y_mid + s);
+    if (which == Btn::Cross) {
+        MoveToEx(dc, cx - s, y_mid - s, nullptr); LineTo(dc, cx + s, y_mid + s);
+        MoveToEx(dc, cx + s, y_mid - s, nullptr); LineTo(dc, cx - s, y_mid + s);
+    } else if (which == Btn::Circle) {
+        SelectObject(dc, GetStockObject(NULL_BRUSH));
+        Ellipse(dc, cx - s - 1, y_mid - s - 1, cx + s + 2, y_mid + s + 2);
     } else {
-        SelectObject(g_dc, GetStockObject(NULL_BRUSH));
-        Ellipse(g_dc, cx - s - 1, y_mid - s - 1, cx + s + 2, y_mid + s + 2);
+        RECT tr{ x, y_mid - r, x + 2 * r + 1, y_mid + r + 1 };
+        SelectObject(dc, g_tiny);
+        SetTextColor(dc, RGB(40, 44, 52));
+        DrawTextW(dc, L"PS", 2, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    SelectObject(g_dc, old_pen);
-    SelectObject(g_dc, old_brush);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
     DeleteObject(sym);
     DeleteObject(disc);
     return x + 2 * r + 10;
@@ -402,39 +476,51 @@ int pad_button(int x, int y_mid, bool cross)
 
 void panel_draw(const std::vector<Msg>& m, int sel)
 {
-    static int flip;
+    std::lock_guard<std::mutex> l(g_gdi);
+    HDC dc = g_panel.dc;
     const COLORREF fg = RGB(235, 238, 242), dim = RGB(150, 158, 170);
-    rect(0, 0, PW, PH, RGB(16, 20, 28));
-    text(40, 24, "Game invitations", g_big, fg);
-    rect(40, 68, PW - 80, 2, RGB(70, 80, 96));
+    rect(dc, 0, 0, PW, PH, RGB(16, 20, 28));
+    text(dc, 40, 24, "Game invitations", g_big, fg);
+    rect(dc, 40, 68, PW - 80, 2, RGB(70, 80, 96));
     if (m.empty()) {
-        text(40, 100, "No invitations.", g_big, fg);
+        text(dc, 40, 100, "No invitations.", g_big, fg);
     } else {
         const int rows = 4;
         int first = sel - rows + 1;
         if (first < 0) first = 0;
         for (int i = first; i < int(m.size()) && i < first + rows; i++) {
             const int y = 80 + (i - first) * 100;
-            if (i == sel) rect(40, y, PW - 80, 96, RGB(38, 74, 128));
-            text(60, y + 14, m[size_t(i)].from + " invites you", g_big, fg);
-            text(60, y + 52, m[size_t(i)].subject.empty() ? "NHL Legacy" : m[size_t(i)].subject, g_small, i == sel ? fg : dim);
+            if (i == sel) rect(dc, 40, y, PW - 80, 96, RGB(38, 74, 128));
+            text(dc, 60, y + 14, m[size_t(i)].from + " invites you", g_big, fg);
+            text(dc, 60, y + 52, m[size_t(i)].subject.empty() ? "NHL Legacy" : m[size_t(i)].subject, g_small, i == sel ? fg : dim);
         }
     }
     const int hint_y = PH - 44, hint_mid = hint_y + 14;
     if (m.empty()) {
-        text(pad_button(40, hint_mid, false), hint_y, "Back", g_small, dim);
+        text(dc, pad_button(dc, 40, hint_mid, Btn::Circle), hint_y, "Back", g_small, dim);
     } else {
-        text(pad_button(40, hint_mid, true), hint_y, "Accept", g_small, dim);
-        text(pad_button(200, hint_mid, false), hint_y, "Decline", g_small, dim);
+        text(dc, pad_button(dc, 40, hint_mid, Btn::Cross), hint_y, "Accept", g_small, dim);
+        text(dc, pad_button(dc, 200, hint_mid, Btn::Circle), hint_y, "Decline", g_small, dim);
     }
-    GdiFlush();
-    uint32_t* out = g_out[flip ^= 1];
-    for (int i = 0; i < PW * PH; i++) {
-        const uint32_t p = g_bits[i];
-        out[i] = 0xFF000000u | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
-    }
-    g_frame = out;
+    g_frame = canvas_publish(g_panel);
 }
+
+/* "X invites you", for a few seconds; the game goes on underneath */
+void toast_show(const std::string& from)
+{
+    std::lock_guard<std::mutex> l(g_gdi);
+    if (!overlay_init()) return;
+    HDC dc = g_toast.dc;
+    const COLORREF fg = RGB(235, 238, 242), dim = RGB(150, 158, 170);
+    rect(dc, 0, 0, TW, TH, RGB(16, 20, 28));
+    rect(dc, 0, 0, 4, TH, RGB(38, 110, 200));
+    text(dc, 18, 8, from + " invites you to a game", g_mid, fg);
+    text(dc, pad_button(dc, 18, 52, Btn::PS), 40, "Invitations", g_small, dim);
+    g_toast_frame = canvas_publish(g_toast);
+    g_toast_until = GetTickCount64() + kToastMs;
+}
+
+void toast_hide() { g_toast_until = 0; }
 
 void mark_done(const Msg& m, const char* how)
 {
@@ -462,9 +548,10 @@ void sysutil_event(uint32_t status)
 /* A system window over the game, which keeps drawing its frames under it; the
  * game's pad reads see nothing meanwhile. Two uses:
  *   system = false: RecvMessageCustom's list, answered with event 14;
- *   system = true:  the console's notification of an invitation that just
- *                   came in (XMB), answered with sysutil NP_INVITATION_SELECTED
- *                   and the invitation as attachment 1. */
+ *   system = true:  the console's XMB list, opened with the PS button,
+ *                   answered with sysutil NP_INVITATION_SELECTED and the
+ *                   invitation as attachment 1.
+ * Cross accepts, circle declines (empty list: back), PS closes it untouched. */
 void panel_run(int main_type, bool system)
 {
     std::vector<Msg> m;
@@ -477,10 +564,14 @@ void panel_run(int main_type, bool system)
     if (system) sysutil_event(SYSUTIL_SYSTEM_MENU_OPEN);
     int sel = 0;
     const Msg* chosen = nullptr;
-    bool decline = false;
-    if (panel_init()) {
+    bool decline = false, ready;
+    {
+        std::lock_guard<std::mutex> l(g_gdi);
+        ready = overlay_init();
+    }
+    if (ready) {
         panel_draw(m, sel);
-        while (cellPad_menu_buttons() & 12) Sleep(16);   /* the press that opened it */
+        while (cellPad_menu_buttons() & 28) Sleep(16);   /* the press that opened it */
         uint32_t prev = cellPad_menu_buttons();
         for (bool done = false; !done && g_panel_open;) {
             Sleep(16);
@@ -490,10 +581,11 @@ void panel_run(int main_type, bool system)
             if ((hit & 2) && sel + 1 < int(m.size())) { sel++; panel_draw(m, sel); }
             if ((hit & 4) && !m.empty()) { chosen = &m[size_t(sel)]; done = true; }
             if (hit & 8) { decline = !m.empty(); if (decline) chosen = &m[size_t(sel)]; done = true; }
+            if (hit & 16) done = true;
         }
-        while (cellPad_menu_buttons() & 12) Sleep(16);   /* or the game's menu sees the press */
+        while (cellPad_menu_buttons() & 28) Sleep(16);   /* or the game's menu sees the press */
         g_frame = nullptr;
-    } else if (!m.empty()) {
+    } else if (!m.empty() && !system) {
         chosen = &m[0];   /* no panel possible: take the first */
     }
     cellPad_guest_mute = 0;

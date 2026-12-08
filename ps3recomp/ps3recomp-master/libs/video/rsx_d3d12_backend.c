@@ -1683,20 +1683,32 @@ static void sc_toggle_fullscreen(HWND hwnd)
  * Back buffer RENDER_TARGET -> COPY_DEST here. 1 = panel copied. */
 extern const u32* savedata_picker_frame(u32* w, u32* h);
 /* [NHL local patch] a second panel source, set by the title's own code (NHL:
- * the invitation window, nhl/port/nhl_npinvite.cpp). NULL frame = no panel. */
-const u32* (*rsx_overlay_frame_hook)(u32* w, u32* h) = NULL;
+ * the invitation window, nhl/port/nhl_npinvite.cpp). NULL frame = no panel.
+ * *corner = 1: a small notice in the top right corner of the game's picture,
+ * scaled like a 960x540 panel would be, instead of a centred panel. */
+const u32* (*rsx_overlay_frame_hook)(u32* w, u32* h, int* corner) = NULL;
 static ID3D12Resource* s_ov_buf[FRAME_COUNT];
 static UINT64 s_ov_cap;
 static int sc_overlay(ID3D12GraphicsCommandList* cl, u32 fi, ID3D12Resource* bb)
 {
     u32 pw, ph;
+    int corner = 0;
     const u32* px = savedata_picker_frame(&pw, &ph);
-    if (!px && rsx_overlay_frame_hook) px = rsx_overlay_frame_hook(&pw, &ph);
+    if (!px && rsx_overlay_frame_hook) px = rsx_overlay_frame_hook(&pw, &ph, &corner);
     if (!px) return 0;
-    u32 sc = s_sc_h / ph;
-    if (sc > s_sc_w / pw) sc = s_sc_w / pw;
+    const u32 bw = corner ? 960 : pw, bh = corner ? 540 : ph;
+    u32 sc = s_sc_h / bh;
+    if (sc > s_sc_w / bw) sc = s_sc_w / bw;
     if (sc < 1) sc = 1;
     const u32 w = pw * sc < s_sc_w ? pw * sc : s_sc_w, h = ph * sc < s_sc_h ? ph * sc : s_sc_h;
+    u32 dx = (s_sc_w - w) / 2, dy = (s_sc_h - h) / 2;
+    if (corner) {   /* the picture is 16:9 in the window, black bars around it (sc_blit) */
+        u32 gw = s_sc_w, gh = s_sc_w * 9 / 16;
+        if (gh > s_sc_h) { gh = s_sc_h; gw = s_sc_h * 16 / 9; }
+        const u32 m = 20 * sc;
+        dx = (s_sc_w - gw) / 2 + (gw > w + m ? gw - w - m : 0);
+        dy = (s_sc_h - gh) / 2 + (gh > h + m ? m : 0);
+    }
     const u32 pitch = (w * 4 + 255) & ~255u;
     const UINT64 need = (UINT64)pitch * h;
     if (need > s_ov_cap) {
@@ -1739,7 +1751,7 @@ static int sc_overlay(ID3D12GraphicsCommandList* cl, u32 fi, ID3D12Resource* bb)
     sl.PlacedFootprint.Footprint.Height = h;
     sl.PlacedFootprint.Footprint.Depth = 1;
     sl.PlacedFootprint.Footprint.RowPitch = pitch;
-    cl->lpVtbl->CopyTextureRegion(cl, &dl, (s_sc_w - w) / 2, (s_sc_h - h) / 2, 0, &sl, NULL);
+    cl->lpVtbl->CopyTextureRegion(cl, &dl, dx, dy, 0, &sl, NULL);
     return 1;
 }
 

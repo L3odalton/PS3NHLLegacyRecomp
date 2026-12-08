@@ -85,6 +85,9 @@ typedef struct {
     u8   press_square;
     u8   press_l1;
     u8   press_r1;
+    /* [NHL local patch] PS / guide button (keyboard: Home). The system's, as
+     * on the console: never in the game's data, only cellPad_menu_buttons. */
+    u8   ps;
 } PadHostState;
 
 static int           s_pad_initialized = 0;
@@ -206,6 +209,7 @@ static void pad_poll_keyboard(void)
         /* Release everything on focus loss, or a key held while alt-tabbing
          * would stay down forever. */
         hs->buttons = 0;
+        hs->ps = 0;
         hs->analog_lx = hs->analog_ly = 128;
         hs->analog_rx = hs->analog_ry = 128;
         hs->connected = 1;
@@ -230,6 +234,7 @@ static void pad_poll_keyboard(void)
         if (s_host_keys[map[i].vk & 0xFF]) btns |= map[i].btn;
 
     hs->buttons   = btns;
+    hs->ps        = s_host_keys[VK_HOME] ? 1 : 0;
     hs->connected = 1;
     /* #327c: the left stick has its own keys, WASD (user's choice). The
      * arrows used to push the stick too, and NHL's menus count d-pad and
@@ -950,6 +955,7 @@ static void sdl_read(SdlPad* p)
     s.press_square   = (btns & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
     s.press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
     s.press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
+    s.ps             = S3.GetGamepadButton(g, SG_GUIDE) ? 1 : 0;
     AcquireSRWLockExclusive(&p->lock);
     p->st = s; p->have_data = 1;
     p->latched |= btns;   /* #343 */
@@ -1442,7 +1448,7 @@ static void pad_shutdown_backend(void)
 #define PAD_POLL_INTERVAL_MS 4
 
 /* #296: menu keys for the save list, which has no guest pad handle. Any port.
- * 1 up, 2 down, 4 confirm, 8 back. */
+ * 1 up, 2 down, 4 confirm, 8 back, 16 PS button. */
 static void pad_poll_backend(void);
 volatile int cellPad_guest_mute;   /* [NHL local patch] see cellPadGetData */
 u32 cellPad_menu_buttons(void)
@@ -1456,6 +1462,7 @@ u32 cellPad_menu_buttons(void)
         if ((b & CELL_PAD_CTRL_DOWN) || s_host_state[i].analog_ly > 192) out |= 2;
         if (b & (CELL_PAD_CTRL_CROSS | CELL_PAD_CTRL_START)) out |= 4;
         if (b & CELL_PAD_CTRL_CIRCLE) out |= 8;
+        if (s_host_state[i].ps) out |= 16;
     }
     return out;
 }
