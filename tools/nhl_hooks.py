@@ -406,21 +406,20 @@ EAL3_DECLS = ("void nhl_eal3_stage(const void* regs, const uint8_t* ls, uint32_t
               "int nhl_eal3_native(const void* regs, uint8_t* ls, uint32_t code_base, unsigned stage);   " + EAL3_MARKER)
 
 
-# [JOBLOOP] (build 86). Laptop freezes 08.12. 15:07 and 17:47: the main thread waits forever for a job
-# manager job while one SPU runs job 01F63000 in its item loop (0x2254 head, 0x227C dispatch), steps
-# at ~4e9. The loop count r95 = LS[r99+4] - r93 + 1 comes from the job's input; an end below the start
-# wraps it to ~4e9 (assumed: inconsistent input). r89/r88 walk one LS byte per item, so a count above
-# the LS size (0x40000) cannot be real: end the loop there (the job then finishes as usual).
+# [JOBLOOP] (build 86/87). Laptop freezes 08.12. 15:07, 17:47, 18:09: the main thread waits forever for a
+# job manager job while one SPU runs job 01F63000 in its item loop (0x2254 head, 0x227C dispatch). The
+# loop count r95 = LS[r99+4] - 3*r93 + 1 comes from the job's input; at 18:09 it was garbage and the job's
+# code in LS was overwritten too (see [CODECHK] in spu_channels.c). A count above the LS size (0x40000)
+# cannot be real: end the loop there. 0x218C (loop setup) logs the first normal calls to compare with.
+# Both hooks call into spu_channels.c (spu_jobloop_base / spu_jobloop_bad), which also print the GETs
+# that filled the item list.
 JOBLOOP_FILE = os.path.join(HERE, "..", "nhl", "port", "spu", "nhl_job_01F63000", "spu_recomp.c")
 JOBLOOP_FUNC = "void nhl_job_01F63000_spu_func_%08X(spu_context* ctx) {"
 JOBLOOP_MARKER = "/* [NHL-JOBLOOP] */"
-JOBLOOP_HOOKS = {0x2254: "<pre>if (ctx->gpr[95]._u32[0] > 0x40000u) { static int _jl = 0; if (_jl++ < 16) { "
-                         "const uint32_t _p = ctx->gpr[99]._u32[0] & 0x3FFF0u; fprintf(stderr, \"[JOBLOOP] #%d job 01F63000: item count "
-                         "0x%08X at index 0x%08X (r99 0x%05X: %08X %08X %08X %08X), loop ended\\n\", _jl, ctx->gpr[95]._u32[0], "
-                         "ctx->gpr[93]._u32[0], _p, __builtin_bswap32(*(const uint32_t*)(ctx->ls + _p)), "
-                         "__builtin_bswap32(*(const uint32_t*)(ctx->ls + _p + 4)), __builtin_bswap32(*(const uint32_t*)(ctx->ls + _p + 8)), "
-                         "__builtin_bswap32(*(const uint32_t*)(ctx->ls + _p + 12))); } ctx->gpr[95]._u32[0] = 0; }"}
-JOBLOOP_DECLS = "/* job loop guard, see tools/nhl_hooks.py */   " + JOBLOOP_MARKER
+JOBLOOP_HOOKS = {0x218C: "<pre>spu_jobloop_base(ctx);",
+                 0x2254: "<pre>if (__builtin_expect(ctx->gpr[95]._u32[0] > 0x40000u, 0)) ctx->gpr[95]._u32[0] = spu_jobloop_bad(ctx);"}
+JOBLOOP_DECLS = ("void spu_jobloop_base(spu_context* ctx); uint32_t spu_jobloop_bad(spu_context* ctx);   "
+                 "/* job loop guard, see tools/nhl_hooks.py */   " + JOBLOOP_MARKER)
 
 
 def apply_spu_hooks(tag, path, func_fmt, marker, hooks, decls, check_only):

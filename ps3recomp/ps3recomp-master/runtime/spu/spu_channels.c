@@ -2169,9 +2169,180 @@ void spu_lockguard_check(spu_context* ctx, uint32_t ea, const uint8_t* src, uint
                 ea, size, os, on, ns, nn); }
 }
 
+/* [NHL local patch] [CODECHK] (build 87). Laptop freezes 08.12. 17:47 and 18:09: an SPU ran job
+ * 01F63000 (img 1281) from its resident slot at LS 0x0CAA0 while the LS bytes there were no longer
+ * that job (17:47 foreign data, 18:09 all 0xFF); the slot was still registered, so the lifted job
+ * ran on with garbage input and constants and never finished. A GET over a slot unregisters it, so
+ * whatever overwrote the code did it without passing through spu_overlay_note_get.
+ *
+ * 1. A per-SPU ring of the last GETs and job entries, printed when something is wrong, to name the
+ *    writer (a GET in the ring over the slot = a DMA path; none = SPU stores or another path).
+ * 2. A copy of every relocatable job image from guest memory at its first load. At each job entry
+ *    (offset 0x30, the entry all relocatable NHL jobs use) the entry code in LS is compared with it.
+ *    If it differs the job's code is gone from LS: log it and copy the image back before the lifted
+ *    job runs, as a reload by the job manager would. (The job's own data beyond the code may differ
+ *    legitimately -- jobs write into their image -- so only the entry block decides.) */
+#define SPU_GRING 64
+#define SPU_PRISTINE_MAX 4096
+typedef struct { uint32_t ea, lsa, size, pc, ms; uint32_t kind; } spu_gring_ent;   /* kind: 0 GET, 1 ENTER, 2 REPAIR */
+static spu_gring_ent s_gring[8][SPU_GRING];
+static volatile uint32_t s_gring_n[8];
+static uint8_t* volatile s_code_pristine[SPU_PRISTINE_MAX];
+static uint32_t s_code_pristine_size[SPU_PRISTINE_MAX], s_code_pristine_ea[SPU_PRISTINE_MAX];
+
+static inline int spu_gring_idx(const spu_context* c)
+{
+    const uint32_t i = c->spu_id - 0x2000u;
+    return i < 8u ? (int)i : -1;
+}
+static void spu_gring_note(const spu_context* c, uint32_t kind, uint32_t ea, uint32_t lsa, uint32_t size)
+{
+    const int k = spu_gring_idx(c);
+    if (k < 0) return;
+    extern unsigned long long ps3_ms_now(void);
+    const uint32_t n = s_gring_n[k];
+    spu_gring_ent* e = &s_gring[k][n % SPU_GRING];
+    e->ea = ea; e->lsa = lsa; e->size = size; e->pc = (uint32_t)c->pc & SPU_LS_MASK;
+    e->ms = (uint32_t)ps3_ms_now(); e->kind = kind;
+    s_gring_n[k] = n + 1;
+}
+/* Newest first: up to 8 ring entries that touch [lo, hi), then the 4 newest of any kind. */
+void spu_gring_report(const spu_context* c, uint32_t lo, uint32_t hi, const char* tag)
+{
+    const int k = spu_gring_idx(c);
+    if (k < 0) return;
+    static const char* const kn[3] = { "GET", "ENTER", "REPAIR" };
+    const uint32_t n = s_gring_n[k], m = n < SPU_GRING ? n : SPU_GRING;
+    int shown = 0;
+    fprintf(stderr, "[%s]   ring spu=0x%X (%u entries) touching LS 0x%05X..0x%05X:", tag,
+            (unsigned)c->spu_id, n, lo, hi);
+    for (uint32_t j = 0; j < m && shown < 8; j++) {
+        const spu_gring_ent* e = &s_gring[k][(n - 1 - j) % SPU_GRING];
+        const uint32_t end = e->lsa + (e->size ? e->size : 1u);
+        if (e->lsa < hi && end > lo) {
+            fprintf(stderr, " [-%u %s ea=0x%08X lsa=0x%05X sz=0x%X pc=0x%05X t=%u]", j,
+                    kn[e->kind % 3], e->ea, e->lsa, e->size, e->pc, e->ms);
+            shown++;
+        }
+    }
+    if (!shown) fprintf(stderr, " none");
+    fprintf(stderr, "\n[%s]   ring newest:", tag);
+    for (uint32_t j = 0; j < m && j < 4; j++) {
+        const spu_gring_ent* e = &s_gring[k][(n - 1 - j) % SPU_GRING];
+        fprintf(stderr, " [-%u %s ea=0x%08X lsa=0x%05X sz=0x%X pc=0x%05X t=%u]", j,
+                kn[e->kind % 3], e->ea, e->lsa, e->size, e->pc, e->ms);
+    }
+    fprintf(stderr, "\n");
+}
+static void spu_code_pristine_note(int img, uint32_t ea, uint32_t span)
+{
+    if (img <= 0 || img >= SPU_PRISTINE_MAX || s_code_pristine[img] || !vm_base || !span) return;
+    if (!mfc_ea_range_committed(ea, span)) return;
+    uint8_t* p = (uint8_t*)malloc(span);
+    if (!p) return;
+    memcpy(p, vm_base + ea, span);
+    s_code_pristine_size[img] = span; s_code_pristine_ea[img] = ea;
+    if (!__sync_bool_compare_and_swap(&s_code_pristine[img], (uint8_t*)0, p)) free(p);
+}
+/* 16-byte blocks of [a, a+span) that differ from b; *first = offset of the first, or ~0u. */
+static uint32_t spu_code_diff_blocks(const uint8_t* a, const uint8_t* b, uint32_t span, uint32_t* first)
+{
+    uint32_t n = 0; *first = ~0u;
+    for (uint32_t o = 0; o + 16u <= span; o += 16u)
+        if (memcmp(a + o, b + o, 16)) { if (!n) *first = o; n++; }
+    return n;
+}
+/* One line for the freeze dump: does the code at pc still match its image, in LS and in guest memory? */
+void spu_code_state_text(const spu_context* c, uint32_t pc, char* out, size_t n)
+{
+    snprintf(out, n, "no resident image at pc");
+    const int s = spu_resident_slot_of(c, pc);
+    if (s < 0) return;
+    const int img = c->resident_code[s].image_id;
+    const uint32_t lsa = c->resident_code[s].lsa & SPU_LS_MASK, span = c->resident_code[s].size;
+    const uint8_t* p = (img > 0 && img < SPU_PRISTINE_MAX) ? s_code_pristine[img] : 0;
+    if (!p || span != s_code_pristine_size[img] || lsa + span > SPU_LS_SIZE) {
+        snprintf(out, n, "img %d: no image copy", img); return; }
+    uint32_t f1, f2;
+    const uint32_t d1 = spu_code_diff_blocks(c->ls + lsa, p, span, &f1);
+    const uint32_t d2 = spu_code_diff_blocks(vm_base + c->resident_code[s].source_ea, p, span, &f2);
+    snprintf(out, n, "img %d at LS 0x%05X: LS differs from the image in %u of %u blocks (first +0x%X), "
+             "guest memory at 0x%08X in %u (first +0x%X)", img, lsa, d1, span / 16u, d1 ? f1 : 0u,
+             c->resident_code[s].source_ea, d2, d2 ? f2 : 0u);
+}
+static void spu_code_check_entry(spu_context* ctx, int slot)
+{
+    const int img = ctx->resident_code[slot].image_id;
+    if (img <= 0 || img >= SPU_PRISTINE_MAX) return;
+    const uint8_t* p = s_code_pristine[img];
+    const uint32_t lsa = ctx->resident_code[slot].lsa & SPU_LS_MASK, span = ctx->resident_code[slot].size;
+    const uint32_t ea = ctx->resident_code[slot].source_ea;
+    spu_gring_note(ctx, 1, ea, lsa, 0);
+    if (!p || span != s_code_pristine_size[img] || lsa + span > SPU_LS_SIZE || span < 0x40u) return;
+    const uint32_t off = 0x30u, len = span - off < 0x80u ? span - off : 0x80u;
+    if (memcmp(ctx->ls + lsa + off, p + off, len) == 0) return;
+    /* A few changed words would be a patch by the job manager; the freezes had the whole image
+     * gone. Restore only then. */
+    uint32_t f1, f2;
+    const uint32_t d1 = spu_code_diff_blocks(ctx->ls + lsa, p, span, &f1);
+    const int restore = d1 * 2u > span / 16u;
+    static volatile long s_bad = 0;
+    const long nb = InterlockedIncrement(&s_bad);
+    if (nb <= 24) {
+        const uint32_t d2 = spu_code_diff_blocks(vm_base + ea, p, span, &f2);
+        const uint8_t* q = ctx->ls + lsa + off;
+        fprintf(stderr, "[CODECHK] #%ld spu=0x%X img=%d (ea 0x%08X) entered at LS 0x%05X: the entry code in LS "
+                "is not the job (LS %02X%02X%02X%02X %02X%02X%02X%02X, image %02X%02X%02X%02X %02X%02X%02X%02X); "
+                "LS differs in %u of %u blocks (first +0x%X), guest memory in %u (first +0x%X); %s\n",
+                nb, (unsigned)ctx->spu_id, img, ea, lsa + off, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7],
+                p[off], p[off + 1], p[off + 2], p[off + 3], p[off + 4], p[off + 5], p[off + 6], p[off + 7],
+                d1, span / 16u, d1 ? f1 : 0u, d2, d2 ? f2 : 0u,
+                restore ? "image restored" : "left as is (small change)");
+        spu_gring_report(ctx, lsa, lsa + span, "CODECHK");
+        fflush(stderr);
+    }
+    if (!restore) return;
+    memcpy(ctx->ls + lsa, p, span);
+    spu_gring_note(ctx, 2, ea, lsa, span);
+}
+
+/* [JOBLOOP] hooks in job 01F63000 (tools/nhl_hooks.py). 0x218C: the item loop's setup, r93 = first
+ * item, r99 = the job's item list in LS (word 1 = last item). The first four calls are logged as the
+ * normal values to compare a bad call against. 0x2254 (loop head) with a count above the LS size:
+ * log input, code state and the GETs that filled the list, and end the loop (returns the new count). */
+void spu_jobloop_base(spu_context* ctx)
+{
+    static volatile long s_n = 0;
+    if (s_n >= 4 || InterlockedIncrement(&s_n) > 4) return;
+    const uint32_t p = ctx->gpr[99]._u32[0] & 0x3FFF0u;
+    fprintf(stderr, "[JOBLOOP] normal call spu=0x%X: first item %u, list at LS 0x%05X: %08X %08X %08X %08X\n",
+            (unsigned)ctx->spu_id, ctx->gpr[93]._u32[0], p,
+            spu_ls_read32(ctx, p), spu_ls_read32(ctx, p + 4), spu_ls_read32(ctx, p + 8), spu_ls_read32(ctx, p + 12));
+    spu_gring_report(ctx, p, p + 16u, "JOBLOOP");
+}
+uint32_t spu_jobloop_bad(spu_context* ctx)
+{
+    static volatile long s_n = 0;
+    const long n = InterlockedIncrement(&s_n);
+    if (n <= 16) {
+        const uint32_t p = ctx->gpr[99]._u32[0] & 0x3FFF0u;
+        char code[192];
+        spu_code_state_text(ctx, ctx->code_base + 0x30u, code, sizeof code);
+        fprintf(stderr, "[JOBLOOP] #%ld spu=0x%X job 01F63000: item count 0x%08X at index 0x%08X "
+                "(list at LS 0x%05X: %08X %08X %08X %08X), loop ended; code: %s\n",
+                n, (unsigned)ctx->spu_id, ctx->gpr[95]._u32[0], ctx->gpr[93]._u32[0], p,
+                spu_ls_read32(ctx, p), spu_ls_read32(ctx, p + 4), spu_ls_read32(ctx, p + 8),
+                spu_ls_read32(ctx, p + 12), code);
+        spu_gring_report(ctx, p, p + 16u, "JOBLOOP");
+        fflush(stderr);
+    }
+    return 0;
+}
+
 void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint32_t size)
 {
     uint32_t lsa = (uint32_t)(ls - ctx->ls);
+    spu_gring_note(ctx, 0, ea, lsa, size);
     { extern int g_tl_on; extern void spu_coh_note_code(spu_context*, uint32_t, uint32_t);   /* #278 */
       if (__builtin_expect(g_tl_on, 0) && ea >= 0x01B00000u && ea < 0x020E0000u) spu_coh_note_code(ctx, ea, lsa); }
     spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -2282,6 +2453,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                 ctx->resident_code[pick].source_ea = ea;
                 ctx->resident_code[pick].image_id = o->image_id;
                 ctx->resident_code[pick].reloc = o->reloc;
+                if (o->reloc) spu_code_pristine_note(o->image_id, ea, o->span);   /* [CODECHK] */
                 __atomic_add_fetch(&s_rmap_gen[rgi].v, 1, __ATOMIC_RELEASE);   /* #265/#284: this context's maps are stale */
                 /* [NHL local patch] SPU_JOBTL=1: time-stamped code loads (first 600). */
                 { static int on = -1; if (on < 0) on = getenv("SPU_JOBTL") ? 1 : 0;
@@ -2924,6 +3096,9 @@ void spu_indirect_branch(spu_context* ctx)
           code_owner = ctx->resident_code[slot].image_id;
           fn = spu_lookup(spu_resident_key(ctx, slot, ctx->pc), code_owner);
           if (fn) spu_resident_enter(ctx, slot);   /* relocatable: its load base */
+          /* [CODECHK] a job entry: is the job's code still in LS? */
+          if (fn && ctx->resident_code[slot].reloc && ctx->pc - ctx->resident_code[slot].lsa == 0x30u)
+              spu_code_check_entry(ctx, slot);
           /* [NHL local patch] proof that relocatable code runs: the first entry
            * per image, then a running total at each power of ten. */
           if (fn && ctx->resident_code[slot].reloc) {

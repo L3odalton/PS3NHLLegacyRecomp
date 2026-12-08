@@ -266,6 +266,18 @@ void spu_ctx_report(spu_context* c, const char* why)
     fprintf(stderr, " | LS@lr:");
     for (uint32_t o = 0; o < 32; o += 4) fprintf(stderr, " %08X", ls_rd32(c, lr + o));
     fprintf(stderr, "\n");
+    /* [CODECHK] (build 87): is the code at pc still its image, and which GETs touched it */
+    { extern void spu_code_state_text(const spu_context*, uint32_t, char*, size_t);
+      extern void spu_gring_report(const spu_context*, uint32_t, uint32_t, const char*);
+      char t[192];
+      spu_code_state_text(c, pc, t, sizeof t);
+      fprintf(stderr, "[SPUSTATE]   code@pc: %s\n", t);
+      int s = -1;
+      for (int i = 0; i < SPU_RESIDENT_SLOTS && s < 0; i++)
+          if (c->resident_code[i].image_id && pc >= c->resident_code[i].lsa &&
+              pc - c->resident_code[i].lsa < c->resident_code[i].size) s = i;
+      if (s >= 0) spu_gring_report(c, c->resident_code[s].lsa, c->resident_code[s].lsa + c->resident_code[s].size, "SPUSTATE");
+      else spu_gring_report(c, pc, pc + 4u, "SPUSTATE"); }
 }
 /* The freeze dump (boot_main.cpp dump_threads): every context that has ever reserved a line,
  * which includes the six stage-0 job-manager kernels (they poll the queue with GETLLAR). */
