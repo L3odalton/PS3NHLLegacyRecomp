@@ -1038,6 +1038,31 @@ void gcm_sema_store_seen(const void* be_word)
     u32 w; memcpy(&w, be_word, 4);
     if (w == s_gcm_sema_watch_be) InterlockedExchange(&s_gcm_sema_hit, 1);
 }
+/* [NHL local patch] [FIFO-BACK]: the last control transfers of the drain, dumped when a JUMP or CALL
+ * lands far below `put` (laptop, 08.12.: get went to the ring start while put stood 1.8 MB above it,
+ * and the drain then replayed old frames). from/to/put are IO offsets. */
+static struct { u32 from, to, put; char kind; } s_xfer[48];
+static u32 s_xfer_n;
+static void gcm_xfer_note(char kind, u32 from, u32 to, u32 put)
+{
+    extern u32 gcm_io2ea_pub(u32 io);
+    s_xfer[s_xfer_n % 48].from = from; s_xfer[s_xfer_n % 48].to = to; s_xfer[s_xfer_n % 48].put = put; s_xfer[s_xfer_n % 48].kind = kind;
+    s_xfer_n++;
+    if (kind == 'R' || to >= from || put <= to || put - to < 0x100000u) return;
+    static int dumps = 0;
+    if (dumps++ >= 6) return;
+    fprintf(stderr, "[FIFO-BACK] #%d %c %06X -> %06X with put %06X; last transfers (oldest first):\n", dumps, kind, from, to, put);
+    for (u32 i = s_xfer_n > 48 ? s_xfer_n - 48 : 0; i < s_xfer_n; i++)
+        fprintf(stderr, "[FIFO-BACK]   %c %06X -> %06X put %06X\n", s_xfer[i % 48].kind, s_xfer[i % 48].from, s_xfer[i % 48].to, s_xfer[i % 48].put);
+    for (int k = -40; k <= 8; k += 8) {
+        fprintf(stderr, "[FIFO-BACK]   words at %06X:", from + (u32)(k * 4));
+        for (int j = 0; j < 8; j++) { const u32 ea = gcm_io2ea_pub(from + (u32)((k + j) * 4)); fprintf(stderr, " %08X", ea ? vm_read32(ea) : 0xDEADDEADu); }
+        fprintf(stderr, "\n");
+    }
+    fprintf(stderr, "[FIFO-BACK]   words at target %06X:", to);
+    for (int j = 0; j < 12; j++) { const u32 ea = gcm_io2ea_pub(to + (u32)(j * 4)); fprintf(stderr, " %08X", ea ? vm_read32(ea) : 0xDEADDEADu); }
+    fprintf(stderr, "\n");
+}
 /* Backlog past which the drain stops honouring one-flip-per-tick and
  * catches up instead. Sized well above a frame's command list so a
  * title that keeps up never sees this path. */
@@ -2327,6 +2352,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                   break;
               }
               gcm_ftl("jmp", s_fifo_getoff, tgt, put);   /* #167 */
+              gcm_xfer_note('J', s_fifo_getoff, tgt, put);
               s_fifo_getoff = tgt; }
             continue;
         }
@@ -2334,11 +2360,13 @@ static void gcm_rsx_process_fifo_unlocked(void)
             { u32 tgt = w & 0x1FFFFFFCu;
               if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("CALL", tgt, w); gcm_fifo_resync_why("unmapped-CALL", &s_fifo_getoff, put); break; }
               gcm_ftl("call", s_fifo_getoff, tgt, put);   /* #167 */
+              gcm_xfer_note('C', s_fifo_getoff, tgt, put);
               s_fifo_calloff = s_fifo_getoff + 4;
               s_fifo_getoff  = tgt; }
             continue;
         }
         if (w == 0x00020000u) {                /* RET */
+            gcm_xfer_note('R', s_fifo_getoff, s_fifo_calloff, put);
             s_fifo_getoff = s_fifo_calloff;
             s_fifo_calloff = 0;
             continue;
