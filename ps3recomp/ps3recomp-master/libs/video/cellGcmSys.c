@@ -1796,6 +1796,25 @@ void gcm_note_spu_put(u32 ea, u32 size)
             fprintf(stderr, "[%s] PUT io %06X+0x%X writes CALL %08X at io %06X | %s\n",
                     low ? "LOWCALL-PUT" : "SLOT-PUT", io, size, w, io + o, who);
         }
+    /* [NHL local patch] [LATE-PUT] (build 84). Laptop 08.12. 15:32: the drain lost its place in a
+     * linear stretch of the ring and read a method argument as a header. Question: does an SPU (Edge,
+     * the crowd variant) write ring content only AFTER the drain has already walked over that spot,
+     * i.e. the drain executed what was there before? Flag a PUT into the ring that ends at most 128 KB
+     * behind the drain while put is ahead of it (no wrap pending, so this is the current lap). */
+    if (io < s_cmd_size) {
+        const u32 get = s_fifo_getoff, cput = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
+        if (cput >= get && io + size <= get && get - (io + size) < 0x20000u) {
+            static int n_late = 0;
+            if (n_late++ < 40) {
+                extern void spu_dma_owner(char* out, size_t n);
+                char who[480]; spu_dma_owner(who, sizeof who);
+                fprintf(stderr, "[LATE-PUT] #%d PUT io %06X+0x%X ends 0x%X behind the drain (get %06X, put %06X)"
+                        " | first words %08X %08X %08X %08X | %s\n", n_late, io, size, get - (io + size), get, cput,
+                        vm_read32(ea), size > 4 ? vm_read32(ea + 4) : 0, size > 8 ? vm_read32(ea + 8) : 0,
+                        size > 12 ? vm_read32(ea + 12) : 0, who);
+            }
+        }
+    }
 
     /* Coalesce with the previous block when an SPU emits one buffer in several
      * transfers -- otherwise only the last fragment is remembered and the
