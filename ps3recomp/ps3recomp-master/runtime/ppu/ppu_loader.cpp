@@ -851,6 +851,34 @@ extern "C" void ppu_resv_register(ppu_context* c)
  * while calling out every pass. Reading a pinned lr as "no calls since
  * entry" narrowed a search to the wrong loop once already. lr names the
  * last DIRECT call site and nothing more. */
+/* [NHL local patch] Readable guest range? VirtualQuery is a kernel call and takes no user lock. */
+static int guest_readable(uint32_t ea, uint32_t n)
+{
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!vm_base || ea < 0x10000u || (uint64_t)ea + n > 0xFFFFFFFFull) return 0;
+    if (!VirtualQuery(vm_base + ea, &mbi, sizeof mbi)) return 0;
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
+    return (uint8_t*)mbi.BaseAddress + mbi.RegionSize >= vm_base + ea + n;
+#else
+    (void)ea; (void)n; return 0;
+#endif
+}
+static uint32_t guest_rd32(uint32_t ea)
+{
+    const uint8_t* p = vm_base + ea;
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+static void guest_hexdump(const char* what, uint32_t ea, uint32_t n)
+{
+    if (!guest_readable(ea, n)) { fprintf(stderr, "[WATCHDOG]     %s @0x%08X unreadable\n", what, ea); return; }
+    for (uint32_t o = 0; o < n; o += 32) {
+        fprintf(stderr, "[WATCHDOG]     %s @0x%08X+%03X:", what, ea, o);
+        for (uint32_t k = 0; k < 32 && o + k < n; k += 4) fprintf(stderr, " %08X", guest_rd32(ea + o + k));
+        fprintf(stderr, "\n");
+    }
+}
+
 extern "C" void ppu_report_guest_lrs(void)
 {
     long n = g_resv_ctx_n; if (n > PPU_RESV_MAX) n = PPU_RESV_MAX;
@@ -860,6 +888,31 @@ extern "C" void ppu_report_guest_lrs(void)
         fprintf(stderr, "[WATCHDOG]   guest-tid %-3u lr=0x%08X  r3=0x%08X sp=0x%08X\n",
                 (unsigned)c->thread_id, (uint32_t)c->lr,
                 (uint32_t)c->gpr[3], (uint32_t)c->gpr[1]);
+        /* [NHL local patch] Guest call chain through the PPC64 back chain: the saved lr of
+         * each frame sits at caller frame + 0x10. lr alone names the innermost call site,
+         * which for a shared wait helper says nothing about who waits. */
+        { uint32_t sp = (uint32_t)c->gpr[1]; int k = 0;
+          fprintf(stderr, "[WATCHDOG]     chain:");
+          while (k < 14 && guest_readable(sp, 8)) {
+              uint32_t up = guest_rd32(sp + 4);
+              if (up <= sp || up - sp > 0x10000u || !guest_readable(up, 0x18)) break;
+              fprintf(stderr, " %08X", guest_rd32(up + 0x14));
+              sp = up; k++;
+          }
+          fprintf(stderr, "\n"); }
+        /* [NHL local patch] The job wait of the EA job manager (func_00C78924): r25 is the
+         * handle { +4 job, +8 generation }, r30 the object its completion flags live in. */
+        if ((uint32_t)c->lr == 0x00C78A4Cu) {
+            uint32_t h = (uint32_t)c->gpr[25], m = (uint32_t)c->gpr[30];
+            fprintf(stderr, "[WATCHDOG]     job wait: handle=0x%08X obj=0x%08X r24=0x%08X r23=0x%08X r22=0x%08X\n",
+                    h, m, (uint32_t)c->gpr[24], (uint32_t)c->gpr[23], (uint32_t)c->gpr[22]);
+            guest_hexdump("handle", h, 0x20);
+            if (guest_readable(h, 0x10)) guest_hexdump("job", guest_rd32(h + 4), 0x80);
+            guest_hexdump("obj+0x0C0", m + 0x0C0, 0x40);
+            guest_hexdump("obj+0x320", m + 0x320, 0x20);
+            guest_hexdump("obj+0x780", m + 0x780, 0x100);
+            guest_hexdump("obj+0xF80", m + 0xF80, 0x60);
+        }
         /* With BCTRL_RING armed, follow it with that thread's recent INDIRECT
          * targets. lr cannot see those (bctrl does not write it), so for a
          * thread looping on a vtable call the ring is the only record of where
