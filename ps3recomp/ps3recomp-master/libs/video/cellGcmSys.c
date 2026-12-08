@@ -2326,6 +2326,36 @@ static void gcm_rsx_process_fifo_unlocked(void)
         }
         if ((w & 3) == 2) {                    /* CALL: offset | 2 */
             { u32 tgt = w & 0x1FFFFFFCu;
+              /* [NHL local patch] An unfilled CALL slot. NHL's frame is a row of CALL slots in the
+               * ring, each filled by an SPU job with the address of the command block it built; until
+               * then the slot holds CALL 0. A drain that gets there first took CALL 0, ran the ring
+               * again from io 0 and looped over the old frames from then on: the stale label values
+               * it wrote back kept the SPU side from ever finishing, the render thread waited on its
+               * fence and the game hung with garbage on screen (laptop, flight recorder 08.12.
+               * 21:54: slot io 0x1F5930, put already 0x24B758 past it). The RSX on hardware runs well
+               * behind the SPUs, so it never meets a slot in that state; here a slow machine lets the
+               * drain catch up with the jobs. Wait at the slot, as the hardware effectively does:
+               * stop this pass, read the word again on the next. NHL_CALL0_WAIT=0 = old behaviour. */
+              static int s_c0 = -1;
+              if (s_c0 < 0) { const char* e = getenv("NHL_CALL0_WAIT"); s_c0 = (e && *e == '0') ? 0 : 1; }
+              static u32 s_c0_at = 0xFFFFFFFFu; static unsigned long long s_c0_since = 0; static int s_c0_n = 0;
+              extern unsigned long long ps3_ms_now(void);
+              if (s_c0 && tgt == 0) {
+                  if (s_c0_at != s_fifo_getoff) {
+                      s_c0_at = s_fifo_getoff; s_c0_since = ps3_ms_now();
+                      frec_add("call0-wait", NULL, s_fifo_getoff, put, 0, 0, 0);
+                  }
+                  why = "call0-wait";
+                  break;
+              }
+              if (s_c0_at == s_fifo_getoff) {   /* the slot we waited at has been filled */
+                  const unsigned long long ms = ps3_ms_now() - s_c0_since;
+                  frec_add("call0-filled", NULL, s_fifo_getoff, tgt, (u32)ms, 0, 0);
+                  if (s_c0_n++ < 20 || ms >= 100)
+                      fprintf(stderr, "[CALL0] slot io=0x%08X filled after %llu ms (-> 0x%08X, put 0x%08X)%c",
+                              s_fifo_getoff, ms, tgt, put, 10);
+                  s_c0_at = 0xFFFFFFFFu;
+              }
               if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("CALL", tgt, w); gcm_fifo_resync_why("unmapped-CALL", &s_fifo_getoff, put); break; }
               gcm_ftl("call", s_fifo_getoff, tgt, put);   /* #167 */
               frec_add("call", NULL, s_fifo_getoff, tgt, put, 0, 0);

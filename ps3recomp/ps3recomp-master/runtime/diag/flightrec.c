@@ -157,6 +157,8 @@ static const char* const s_legend =
     "# drain          note=why the pass stopped  a=get before  b=get after  c=put\n"
     "# jump/call      a=from io  b=to io  c=put\n"
     "# ret            a=from io  b=back to io  c=put\n"
+    "# call0-wait     a=io of an unfilled CALL slot (CALL 0)  b=put  (the drain waits there)\n"
+    "# call0-filled   a=io of the slot  b=its target now  c=ms waited\n"
     "# flipword       a=io  b=word  c=put\n"
     "# posflip        note=late or -  a=queued io  b=put  c=buffer\n"
     "# label          a=label offset  b=value  c=get io  d=method/path\n"
