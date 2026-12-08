@@ -200,7 +200,7 @@ static inline __m128i bswap32x4(__m128i v)
 
 static void load_palette(State* s, const uint8_t* src, uint32_t count)
 {
-    if (!count)   /* the lifted skin returns without touching anything; identity gives the same */
+    if (!count)   /* the lifted skin returns without touching the positions; identity gives the same */
         for (int i = 0; i < 256; i++) {
             s->palette[i].a = _mm256_setr_ps(1, 0, 0, 0, 0, 1, 0, 0);
             s->palette[i].b = _mm256_setr_ps(0, 0, 1, 0, 0, 0, 0, 0);
@@ -309,8 +309,13 @@ static int stage_skin(const void* c, uint8_t* ls)
         packed[v * 2] = pack(normalize3(nn));
         packed[v * 2 + 1] = pack(normalize3(mul3x3(t, c0, c1, c2)));
     }
-    const uint32_t r4 = reg(c, 4), r6 = reg(c, 6);
-    wr32(ls + ctx + C_FREE, r4 > r6 ? r6 : r4);
+    /* Palette and weights are used up: the free pointer drops to the lower one. Without a palette
+     * the lifted skin returns before that, and r4/r6 are then whatever the last record left there;
+     * writing them sent the compress output into the inputs of the following segments. */
+    if (count) {
+        const uint32_t r4 = reg(c, 4), r6 = reg(c, 6);
+        wr32(ls + ctx + C_FREE, r4 > r6 ? r6 : r4);
+    }
     return 1;
 }
 
