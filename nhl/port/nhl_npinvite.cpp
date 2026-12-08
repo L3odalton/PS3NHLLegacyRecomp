@@ -25,6 +25,9 @@
  *   func_0079E86C  RecvMessageCustom(3, 2, no container)
  *   func_0079F158  on event 14 loads the attachment whose id is at +0x10 of
  *                  the event data (SceNpBasicExtendedAttachmentData)
+ *   func_0079EABC  on sysutil 0x0151 (an invitation accepted in the XMB) loads
+ *                  attachment 1 and joins: the receiving side on the console,
+ *                  so an invitation that comes in is shown at once
  *   func_00A8FE60  registers func_00A8FFE0 with RegisterContextSensitiveHandler;
  *                  func_00A8F9C8 drains sceNpBasicGetEvent until 0x8002A66A
  * Event numbers and error codes other than 13 and 0x8002A66A are the SDK's
@@ -211,6 +214,8 @@ uint32_t g_handler, g_handler_arg;
 std::atomic<bool> g_panel_open{ false };
 
 void post_event(int32_t ev, uint32_t ret, const std::string& from, std::vector<uint8_t> data);
+void panel_run(int main_type, bool system);
+std::vector<uint64_t> g_notified;          /* invitations already shown as they came in */
 
 void poll_once()
 {
@@ -257,8 +262,24 @@ void poll_once()
             printf("[npinvite] messages waiting: %zu\n", msgs.size());
         g_inbox = msgs;
     }
+    /* The console notifies of an invitation as it comes in, over whatever
+     * the game shows; accepting it there is what the game reacts to. */
+    bool notify = false;
+    for (const Msg& m : g_inbox) {
+        bool seen = false;
+        for (uint64_t n : g_notified) seen |= (n == m.id);
+        if (!seen && m.main == MAIN_INVITE && !g_panel_open.exchange(true)) {
+            g_notified.push_back(m.id);
+            notify = true;
+            break;
+        }
+    }
     const bool told = g_handler != 0;   /* before registration, register_handler reports them all */
     l.unlock();
+    if (notify) {
+        printf("[npinvite] new invitation: showing it\n");
+        std::thread(panel_run, MAIN_INVITE, true).detach();
+    }
     if (!told) return;
     /* the console reports a friend coming online or leaving as it happens */
     for (const auto& n : came) { printf("[npinvite] %s is online\n", n.c_str()); post_event(EV_PRESENCE, 0, n, {}); }
@@ -394,9 +415,25 @@ void mark_done(const Msg& m, const char* how)
     http("POST", "/legacyconnected/np/done?me=" + url_escape(g_me) + "&id=" + std::to_string(m.id) + "&how=" + how, "", nullptr);
 }
 
-/* The system window of RecvMessageCustom: runs beside the game, which keeps
- * drawing its frames under it; the game's pad reads see nothing meanwhile. */
-void panel_run(int main_type)
+extern "C" void cellSysutilQueueEvent(int slot, uint32_t status, uint32_t param);
+constexpr uint32_t SYSUTIL_SYSTEM_MENU_OPEN     = 0x0131;
+constexpr uint32_t SYSUTIL_SYSTEM_MENU_CLOSE    = 0x0132;
+constexpr uint32_t SYSUTIL_NP_INVITATION_SELECTED = 0x0151;   /* func_0079EABC: loads attachment 1, joins */
+constexpr uint32_t ATTACH_SELECTED_INVITATION   = 1;          /* SCE_NP_BASIC_SELECTED_INVITATION_DATA */
+
+/* a system event, as the console sends it to every registered sysutil slot */
+void sysutil_event(uint32_t status)
+{
+    for (int slot = 0; slot < 4; slot++) cellSysutilQueueEvent(slot, status, 0);
+}
+
+/* A system window over the game, which keeps drawing its frames under it; the
+ * game's pad reads see nothing meanwhile. Two uses:
+ *   system = false: RecvMessageCustom's list, answered with event 14;
+ *   system = true:  the console's notification of an invitation that just
+ *                   came in (XMB), answered with sysutil NP_INVITATION_SELECTED
+ *                   and the invitation as attachment 1. */
+void panel_run(int main_type, bool system)
 {
     std::vector<Msg> m;
     {
@@ -405,6 +442,7 @@ void panel_run(int main_type)
             if (x.main == main_type) m.push_back(x);
     }
     cellPad_guest_mute = 1;
+    if (system) sysutil_event(SYSUTIL_SYSTEM_MENU_OPEN);
     int sel = 0;
     const Msg* chosen = nullptr;
     bool decline = false;
@@ -427,6 +465,7 @@ void panel_run(int main_type)
         chosen = &m[0];   /* no panel possible: take the first */
     }
     cellPad_guest_mute = 0;
+    if (system) sysutil_event(SYSUTIL_SYSTEM_MENU_CLOSE);
     const bool aborted = !g_panel_open.exchange(false);
 
     if (!chosen || decline || aborted) {
@@ -434,18 +473,22 @@ void panel_run(int main_type)
             printf("[npinvite] invitation %llu from %s declined\n", (unsigned long long)chosen->id, chosen->from.c_str());
             mark_done(*chosen, "declined");
         }
-        post_event(EV_RECV_INVITATION_RESULT, ERR_CANCEL, "", {});
+        if (!system) post_event(EV_RECV_INVITATION_RESULT, ERR_CANCEL, "", {});
         return;
     }
     uint32_t id;
     {
         std::lock_guard<std::mutex> l(g_mx);
-        id = g_next_attach++;
+        id = system ? ATTACH_SELECTED_INVITATION : g_next_attach++;
         g_attach[id] = chosen->data;
     }
     printf("[npinvite] invitation %llu from %s accepted (attachment %u, %zu bytes)\n",
            (unsigned long long)chosen->id, chosen->from.c_str(), id, chosen->data.size());
     mark_done(*chosen, "accepted");
+    if (system) {
+        sysutil_event(SYSUTIL_NP_INVITATION_SELECTED);
+        return;
+    }
     /* SceNpBasicExtendedAttachmentData: flags, msgId, {id, size}, userAction, markedAsUsed */
     std::vector<uint8_t> d(0x20, 0);
     for (int i = 0; i < 8; i++) d[size_t(8 + i)] = uint8_t(chosen->id >> (56 - 8 * i));
@@ -555,7 +598,7 @@ void recv_message_custom(ppu_context* c)
     const int main = int(c->gpr[3] & 0xFFFF);
     printf("[npinvite] RecvMessageCustom(type %d, options 0x%X)\n", main, unsigned(c->gpr[4]));
     if (g_panel_open.exchange(true)) return ret(c, ERR_BUSY);
-    std::thread(panel_run, main).detach();
+    std::thread(panel_run, main, false).detach();
     ret(c, 0);
 }
 
