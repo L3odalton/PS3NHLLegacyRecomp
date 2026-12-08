@@ -106,8 +106,8 @@ static int enabled(void)
         if (s_on) {
             Layout l;   /* the captured layout has to pass the description check */
             const int ok = parse_desc(k_desc, 3, &l) && l.stride == 12 && l.pos == 0 && l.nrm == 6 && l.tan == 9;
-            fprintf(stderr, "[EDGE-NATIVE] on, index check (build 77)%s\n", ok ? "" : " (layout self-check FAILED)");
-        } else fprintf(stderr, "[EDGE-NATIVE] off, index check (build 77)\n");
+            fprintf(stderr, "[EDGE-NATIVE] on, index check (build 80)%s\n", ok ? "" : " (layout self-check FAILED)");
+        } else fprintf(stderr, "[EDGE-NATIVE] off, index check (build 80)\n");
     }
     return s_on;
 }

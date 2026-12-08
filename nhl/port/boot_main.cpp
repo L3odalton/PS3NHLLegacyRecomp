@@ -708,6 +708,7 @@ static __declspec(thread) size_t s_dbg_capn = 0;
 
 extern "C" const char* g_hle_inflight[];   /* ppu_hle.cpp; 64 entries */
 extern "C" void ppu_report_guest_lrs(void); /* ppu_loader.cpp */
+extern "C" void spu_ctx_report_all(void);   /* spu_coherency.c: SPU kernels' pc / job / stack */
 
 static void dump_threads(const char* label, HMODULE self)
 {
@@ -733,6 +734,8 @@ static void dump_threads(const char* label, HMODULE self)
       if (!any) dbg_printf("[WATCHDOG] no guest thread is inside an HLE\n"); }
     dbg_printf("[WATCHDOG] guest threads, by guest lr:\n");
     ppu_report_guest_lrs();
+    /* [NHL local patch] laptop freeze 08.12.: what every SPU kernel is running (pc, job, stack) */
+    spu_ctx_report_all();
     DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
     /* [NHL local patch #143] Nothing that takes a lock may run while a thread is suspended.
      * GetModuleHandleExA / GetModuleFileNameA take the loader lock; a thread suspended while

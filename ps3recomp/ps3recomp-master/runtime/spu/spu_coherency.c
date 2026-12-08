@@ -191,6 +191,70 @@ void spu_coh_timeline(uint32_t* out, int slots)
         }
 }
 
+/* [NHL local patch] Laptop freeze, 08.12.: an SPU kernel thread of EA's job manager branched to
+ * LS 0 (halted by the job-end heuristic in spu_channels.c), another returned into data
+ * (lr = 0x3B5F8 over float words). This prints one context's pc / lr / sp, the resident code
+ * holding them, every resident code slot, and the saved link registers up the SPU stack (SPU
+ * ABI: back chain in word 0 at sp, a function's lr in its caller's frame at +16), so the log
+ * names the job whose return address went wrong. Unlocked reads; diagnostics only. */
+static uint32_t ls_rd32(const spu_context* c, uint32_t a)
+{
+    a &= SPU_LS_MASK & ~3u;
+    return ((uint32_t)c->ls[a] << 24) | ((uint32_t)c->ls[a + 1] << 16) | ((uint32_t)c->ls[a + 2] << 8) | c->ls[a + 3];
+}
+static void ctx_code_at(const spu_context* c, uint32_t a, char* out, size_t n)
+{
+    snprintf(out, n, "-");
+    for (int i = 0; i < SPU_RESIDENT_SLOTS; i++) {
+        const uint32_t b = c->resident_code[i].lsa, s = c->resident_code[i].size;
+        if (c->resident_code[i].image_id && s && a >= b && a - b < s) {
+            snprintf(out, n, "ea 0x%08X+0x%X (img %d at LS 0x%05X)", c->resident_code[i].source_ea, a - b,
+                     c->resident_code[i].image_id, b);
+            return;
+        }
+    }
+}
+void spu_ctx_report(spu_context* c, const char* why)
+{
+    if (!c || !c->ls) return;
+    const uint32_t pc = (uint32_t)c->pc & SPU_LS_MASK, lr = c->gpr[0]._u32[0] & SPU_LS_MASK,
+                   sp = c->gpr[1]._u32[0] & SPU_LS_MASK;
+    char a[96], b[96];
+    ctx_code_at(c, pc, a, sizeof a); ctx_code_at(c, lr, b, sizeof b);
+    fprintf(stderr, "[SPUSTATE] %s: spu=0x%X img=%d policy=%d status=0x%X steps=%u pc=0x%05X (%s) lr=0x%05X (%s) sp=0x%05X\n",
+            why, (unsigned)c->spu_id, c->image_id, c->policy_mode, (unsigned)c->status, (unsigned)c->steps,
+            pc, a, lr, b, sp);
+    fprintf(stderr, "[SPUSTATE]   stack:");
+    uint32_t s = sp;
+    for (int k = 0; k < 12; k++) {
+        const uint32_t up = ls_rd32(c, s) & SPU_LS_MASK;
+        if (up <= s || up >= SPU_LS_SIZE - 32) break;
+        const uint32_t r = ls_rd32(c, up + 16) & SPU_LS_MASK;
+        ctx_code_at(c, r, a, sizeof a);
+        fprintf(stderr, " [%05X lr %05X %s]", up, r, a);
+        s = up;
+    }
+    fprintf(stderr, "\n[SPUSTATE]   code slots:");
+    for (int i = 0; i < SPU_RESIDENT_SLOTS; i++)
+        if (c->resident_code[i].image_id && c->resident_code[i].size)
+            fprintf(stderr, " %05X+%X=%08X", c->resident_code[i].lsa, c->resident_code[i].size,
+                    c->resident_code[i].source_ea);
+    fprintf(stderr, "\n[SPUSTATE]   LS@pc:");
+    for (uint32_t o = 0; o < 32; o += 4) fprintf(stderr, " %08X", ls_rd32(c, pc + o));
+    fprintf(stderr, " | LS@lr:");
+    for (uint32_t o = 0; o < 32; o += 4) fprintf(stderr, " %08X", ls_rd32(c, lr + o));
+    fprintf(stderr, "\n");
+}
+/* The freeze dump (boot_main.cpp dump_threads): every context that has ever reserved a line,
+ * which includes the six stage-0 job-manager kernels (they poll the queue with GETLLAR). */
+void spu_ctx_report_all(void)
+{
+    int n = 0;
+    for (spu_coh_entry* e = s_coh_ctxs; e && n < 16; e = e->next, n++) spu_ctx_report(e->ctx, "watchdog");
+    if (!n) fprintf(stderr, "[SPUSTATE] no SPU context listed\n");
+    fflush(stderr);
+}
+
 int spu_coh_line_held(uint32_t addr)
 {
     if (s_coh_no_slot) return 1;

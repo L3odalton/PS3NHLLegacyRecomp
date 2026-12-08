@@ -2970,6 +2970,8 @@ void spu_indirect_branch(spu_context* ctx)
                               ctx->ls[a[k]+o+2], ctx->ls[a[k]+o+3]);
                   fprintf(stderr, "\n");
               } }
+            { extern void spu_ctx_report(spu_context*, const char*);   /* [NHL local patch] laptop freeze */
+              spu_ctx_report(ctx, "branch into unlifted LS"); }
             fflush(stderr);
         }
         /* SPU_INTERP_UNLIFTED=1: if real code is present at the target, run it
@@ -3222,9 +3224,12 @@ void spu_indirect_branch(spu_context* ctx)
      * LS 0 in this path is a re-entry. Treat it as job end. */
     if (!ctx->policy_mode && ctx->pc == 0 && ctx->image_id > 0) {
         static int _n = 0;
-        if (_n++ < 8)
+        if (_n++ < 8) {
             fprintf(stderr, "[spurs-job] img=%d returned to the job manager "
                     "(branch to LS 0) -- job complete\n", ctx->image_id);
+            { extern void spu_ctx_report(spu_context*, const char*);   /* [NHL local patch] laptop freeze */
+              spu_ctx_report(ctx, "branch to LS 0"); fflush(stderr); }
+        }
         spu_halt(ctx);
         return;
     }
