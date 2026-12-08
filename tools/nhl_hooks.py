@@ -411,14 +411,17 @@ EAL3_DECLS = ("void nhl_eal3_stage(const void* regs, const uint8_t* ls, uint32_t
 # loop count r95 = LS[r99+4] - 3*r93 + 1 comes from the job's input; at 18:09 it was garbage and the job's
 # code in LS was overwritten too (see [CODECHK] in spu_channels.c). A count above the LS size (0x40000)
 # cannot be real: end the loop there. 0x218C (loop setup) logs the first normal calls to compare with.
+# 0x548 (job main, build 90): the same count computed from the job's parameters before the job
+# writes anything; when it is impossible the job returns at once (JOBSKIP, spu_channels.c).
 # Both hooks call into spu_channels.c (spu_jobloop_base / spu_jobloop_bad), which also print the GETs
 # that filled the item list.
 JOBLOOP_FILE = os.path.join(HERE, "..", "nhl", "port", "spu", "nhl_job_01F63000", "spu_recomp.c")
 JOBLOOP_FUNC = "void nhl_job_01F63000_spu_func_%08X(spu_context* ctx) {"
 JOBLOOP_MARKER = "/* [NHL-JOBLOOP] */"
-JOBLOOP_HOOKS = {0x218C: "<pre>spu_jobloop_base(ctx);",
+JOBLOOP_HOOKS = {0x548: "<pre>if (spu_jobskip_check(ctx)) { ctx->gpr[3]._u32[0] = 0; ctx->pc = ctx->gpr[0]._u32[0] & 0x3FFFCu; g_spu_trampoline_fn = spu_indirect_branch; return; }",
+                 0x218C: "<pre>spu_jobloop_base(ctx);",
                  0x2254: "<pre>if (__builtin_expect(ctx->gpr[95]._u32[0] > 0x40000u, 0)) ctx->gpr[95]._u32[0] = spu_jobloop_bad(ctx);"}
-JOBLOOP_DECLS = ("void spu_jobloop_base(spu_context* ctx); uint32_t spu_jobloop_bad(spu_context* ctx);   "
+JOBLOOP_DECLS = ("void spu_jobloop_base(spu_context* ctx); uint32_t spu_jobloop_bad(spu_context* ctx); int spu_jobskip_check(spu_context* ctx);   "
                  "/* job loop guard, see tools/nhl_hooks.py */   " + JOBLOOP_MARKER)
 
 

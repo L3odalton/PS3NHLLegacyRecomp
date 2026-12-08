@@ -2377,6 +2377,28 @@ void spu_jobloop_base(spu_context* ctx)
             spu_ls_read32(ctx, p), spu_ls_read32(ctx, p + 4), spu_ls_read32(ctx, p + 8), spu_ls_read32(ctx, p + 12));
     spu_gring_report(ctx, p, p + 16u, "JOBLOOP");
 }
+/* [JOBSKIP] (build 90) at job 01F63000's main (0x548, before it writes anything). Laptop freezes
+ * 15:07 / 17:47 / 18:09 / 18:27 were all this job started with inputs that do not belong to it:
+ * first item r3+12 = 0xB54190 and an item list (word at (word at r3+4)+4) never loaded, so the
+ * item count end - 3*first + 1 is far beyond LS. The job then overwrote its own code and died,
+ * and the main thread waited for it forever. Normal calls have counts of 10..400. Such a call
+ * returns at once (as a job with nothing to do), so the job manager and the frame go on. */
+int spu_jobskip_check(spu_context* ctx)
+{
+    const uint32_t r3 = ctx->gpr[3]._u32[0] & SPU_LS_MASK;
+    const uint32_t first = spu_ls_read32(ctx, r3 + 12u);
+    const uint32_t list = spu_ls_read32(ctx, (spu_ls_read32(ctx, r3 + 4u) & SPU_LS_MASK) + 4u) & SPU_LS_MASK;
+    const uint32_t end = spu_ls_read32(ctx, list + 4u);
+    const uint32_t count = end - 3u * first + 1u;
+    if (count <= 0x40000u) return 0;
+    static volatile long s_n = 0;
+    const long n = InterlockedIncrement(&s_n);
+    if (n <= 16 || (n & (n - 1)) == 0)
+        fprintf(stderr, "[JOBSKIP] #%ld spu=0x%X job 01F63000 started with foreign input (first item 0x%X, "
+                "list at LS 0x%05X end 0x%X): returned without running\n",
+                n, (unsigned)ctx->spu_id, first, list, end);
+    return 1;
+}
 uint32_t spu_jobloop_bad(spu_context* ctx)
 {
     static volatile long s_n = 0;
