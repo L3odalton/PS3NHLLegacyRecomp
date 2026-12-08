@@ -1444,6 +1444,7 @@ static void pad_shutdown_backend(void)
 /* #296: menu keys for the save list, which has no guest pad handle. Any port.
  * 1 up, 2 down, 4 confirm, 8 back. */
 static void pad_poll_backend(void);
+volatile int cellPad_guest_mute;   /* [NHL local patch] see cellPadGetData */
 u32 cellPad_menu_buttons(void)
 {
     pad_poll_backend();
@@ -1900,6 +1901,19 @@ emit:
         /* #343: the latched presses went out in a real packet; drop only those
          * bits (a press latched since keeps waiting for the next packet) */
         if (latch_used && data->len) PAD_LATCH_AND(port_no, ~(int)latch_used);
+    }
+    /* [NHL local patch] a system window of the title's own code has the pad
+     * (cellPad_guest_mute, NHL: nhl_npinvite.cpp), as the console's system
+     * windows do: the game reads nothing pressed and centred sticks. */
+    if (cellPad_guest_mute && data->len) {
+        data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] = 0;
+        data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] = 0;
+        data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = 0x80;
+        data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = 0x80;
+        data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = 0x80;
+        data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y]  = 0x80;
+        for (int _i = CELL_PAD_BTN_OFFSET_PRESS_RIGHT; _i <= CELL_PAD_BTN_OFFSET_PRESS_R2; _i++)
+            data->button[_i] = 0;
     }
     {
         unsigned int ea = (unsigned int)(uintptr_t)data_guest;

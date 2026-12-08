@@ -555,9 +555,12 @@ extern "C" int nhl_refpack_inplace(ppu_context* ctx)
 extern "C" void nhl_vp6_bridge_init(void);   /* nhl_vp6_bridge.cpp */
 extern "C" void nhl_usermusic_register(void); /* nhl_usermusic.cpp (#316) */
 
+extern "C" void nhl_npinvite_register(void); /* nhl_npinvite.cpp */
+
 extern "C" void nhl_hle_register(void)
 {
     nhl_vp6_bridge_init();
+    nhl_npinvite_register();   /* friends and invitations through the self-hosted server */
     const char* e = std::getenv("NHL_FAKE_USERMUSIC");
     if (e && *e && *e != '0') return;
     /* #316: real user music (cellSearch + cellMusicDecode2 over the "music"

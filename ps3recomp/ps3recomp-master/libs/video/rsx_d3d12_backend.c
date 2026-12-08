@@ -1682,12 +1682,16 @@ static void sc_toggle_fullscreen(HWND hwnd)
 /* #296: the save list panel over the finished frame (cellSaveData.c draws it).
  * Back buffer RENDER_TARGET -> COPY_DEST here. 1 = panel copied. */
 extern const u32* savedata_picker_frame(u32* w, u32* h);
+/* [NHL local patch] a second panel source, set by the title's own code (NHL:
+ * the invitation window, nhl/port/nhl_npinvite.cpp). NULL frame = no panel. */
+const u32* (*rsx_overlay_frame_hook)(u32* w, u32* h) = NULL;
 static ID3D12Resource* s_ov_buf[FRAME_COUNT];
 static UINT64 s_ov_cap;
 static int sc_overlay(ID3D12GraphicsCommandList* cl, u32 fi, ID3D12Resource* bb)
 {
     u32 pw, ph;
     const u32* px = savedata_picker_frame(&pw, &ph);
+    if (!px && rsx_overlay_frame_hook) px = rsx_overlay_frame_hook(&pw, &ph);
     if (!px) return 0;
     u32 sc = s_sc_h / ph;
     if (sc > s_sc_w / pw) sc = s_sc_w / pw;
