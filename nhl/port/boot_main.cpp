@@ -443,6 +443,7 @@ static DWORD s_hz_main_tid = 0, s_hz_rsx_tid = 0;
 static unsigned long long s_hz_t0 = 0;   /* uptime origin */
 static int hz_on(void);
 static void hz_on_present(void);
+extern "C" void frec_present(void);   /* runtime/diag/flightrec.c: stall detection */
 static volatile long long s_tl_presents;   /* presents, for the NHL_TL_FILE timeline */
 static void present_guest_frame(void)
 {
@@ -459,6 +460,7 @@ static void present_guest_frame(void)
     /* The ticker increments, a guest thread reads: interlocked rather than a
      * volatile ++, which is neither atomic nor a fence on arm64. */
     InterlockedIncrement(&g_frames_presented);
+    frec_present();
 }
 /* cellGcm_rsx_process_fifo, timed for the hitch monitor */
 static void hz_process_fifo(void)

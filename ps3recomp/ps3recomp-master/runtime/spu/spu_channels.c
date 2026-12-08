@@ -477,6 +477,12 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
     uint32_t lsa = ctx->mfc_lsa & SPU_LS_MASK;
     uint8_t* ls  = &ctx->ls[lsa];
     uint8_t* mem = vm_base + ea;
+    if (g_frec_on) {   /* [NHL local patch] flight recorder */
+        const uint8_t* w = (cmd == MFC_GETLLAR_CMD) ? (mfc_ea_range_committed(ea, 4) ? mem : NULL) : ls;
+        frec_add(cmd == MFC_GETLLAR_CMD ? "getllar" : cmd == MFC_PUTLLC_CMD ? "putllc" : "putlluc", NULL,
+                 ea, lsa, w ? ((uint32_t)w[0] << 24) | ((uint32_t)w[1] << 16) | ((uint32_t)w[2] << 8) | w[3] : 0xDEADDEADu,
+                 (uint32_t)ctx->pc & SPU_LS_MASK, ctx->spu_id);
+    }
     if (__builtin_expect(g_lock_hist > 0, 0)) spu_atom_note(cmd, ea, ctx);
 
     { static int s_t = -1; if (s_t < 0) s_t = getenv("SPU_POLLTRACE") ? 1 : 0;
@@ -2857,6 +2863,9 @@ void spu_indirect_branch(spu_context* ctx)
           code_owner = ctx->resident_code[slot].image_id;
           fn = spu_lookup(spu_resident_key(ctx, slot, ctx->pc), code_owner);
           if (fn) spu_resident_enter(ctx, slot);   /* relocatable: its load base */
+          if (fn && ctx->pc - ctx->resident_code[slot].lsa == 0x30u)   /* [NHL local patch] flight recorder */
+              frec_add("job", NULL, (uint32_t)code_owner, ctx->resident_code[slot].lsa,
+                       ctx->resident_code[slot].source_ea, 0, ctx->spu_id);
           /* [NHL local patch] proof that relocatable code runs: the first entry
            * per image, then a running total at each power of ten. */
           if (fn && ctx->resident_code[slot].reloc) {

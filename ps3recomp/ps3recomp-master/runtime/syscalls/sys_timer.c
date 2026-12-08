@@ -9,6 +9,7 @@
 #include <time.h>
 #include "sys_event.h"
 #include "../memory/vm.h"
+#include "../diag/flightrec.h"   /* [NHL local patch] flight recorder */
 #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
 #include <string.h>
 #include <stdlib.h>
@@ -287,6 +288,11 @@ int64_t sys_timer_usleep(ppu_context* ctx)
                         const uint32_t ea = ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) | ((uint32_t)q[2] << 8) | q[3];
                         static int n = 0;
                         if (n < 3) { n++; fprintf(stderr, "[FENCEWAKE] label ea=0x%08X want=0x%08X%c", ea, (uint32_t)ctx->gpr[31], 10); }
+                        if (g_frec_on) {
+                            const uint8_t* l = vm_to_host(ea);
+                            frec_add("fence-wait", NULL, ea, (uint32_t)ctx->gpr[31],
+                                     ((uint32_t)l[0] << 24) | ((uint32_t)l[1] << 16) | ((uint32_t)l[2] << 8) | l[3], lr, 0);
+                        }
                         InterlockedExchange(&g_gcm_label_waiter, (LONG)((ea & 0xFFFFu) + 1u)); }
                       WaitForMultipleObjects(2, h, FALSE, INFINITE);
                       InterlockedExchange(&g_gcm_label_waiter, 0);

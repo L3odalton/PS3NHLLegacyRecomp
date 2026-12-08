@@ -14,6 +14,7 @@
 #include "../../runtime/platform/win32_compat.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 (translate + byte-swap, OOB-safe) */
 #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
+#include "../../runtime/diag/flightrec.h" /* [NHL local patch] flight recorder */
 #include "rsx_commands.h"                    /* rsx_state, rsx_process_command_buffer */
 #include "../../include/ps3emu/guest_call.h" /* g_ps3_guest_caller for direct handler dispatch */
 
@@ -1664,6 +1665,7 @@ void gcm_note_label_write(u32 off, u32 val, u32 path)
         HANDLE ev = (HANDLE)gcm_label_event(); if (ev) SetEvent(ev); }
 #endif
     if (cellGcm_tl_on()) cellGcm_tl("label", off, val, s_fifo_getoff, path);
+    frec_add("label", NULL, off, val, s_fifo_getoff, path, 0);
     u32 k = s_lbl_i++ % GCM_LBL_N;
     s_lbl_off[k] = off; s_lbl_val[k] = val; s_lbl_io[k] = s_fifo_getoff; s_lbl_path[k] = path;
 }
@@ -1783,6 +1785,7 @@ static u32 gcm_spu_block_for_put(u32 put)
  * is not, it deadlocks the title. Sweep the skipped range first. */
 static void gcm_fifo_resync_why(const char* why, u32* getoff, u32 put)
 {
+    frec_add("resync", why, *getoff, put, 0, 0, 0);
     static int n = 0;
     if (n++ < 8)
         fprintf(stderr, "[cellGcmSys] FIFO resync (%s) 0x%08X -> put 0x%08X\n",
@@ -2009,6 +2012,7 @@ static int gcm_posflip_at(u32 put)
     s_vsync_hold = 0;
     if (late) InterlockedIncrement(&s_st_pos_late);
     InterlockedIncrement(&s_st_pos_flips);
+    frec_add("posflip", late ? "late" : NULL, s_pf_off[i], put, s_pf_buf[i], 0, 0);
     gcm_set_current_display_buffer(s_pf_buf[i]);
     s_flip_pending = 1;
     s_flip_request_count++;
@@ -2091,6 +2095,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
     }
 
     u32 start_off = s_fifo_getoff;
+    { static __declspec(thread) int named = 0; if (!named) { named = 1; frec_thread_name("rsx"); } }
     const unsigned long long s_tl_t0 = cellGcm_tl_on() ? ps3_qpc_us() : 0;
     if (s_draindbg) {
         static int n = 0;
@@ -2242,6 +2247,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                   fprintf(stderr, "[flipword] %llu FIFO flip words decoded%c",
                           flips, 10); }
             gcm_ftl("mk", s_fifo_getoff - 4, w, put);   /* #167 */
+            frec_add("flipword", NULL, s_fifo_getoff - 4, w, put, 0, 0);
             if ((w & 0xFFFFFF00u) == GCM_FLIP_MARKER) {
                 /* Queued by _cellGcmSetFlipCommand, which already did the
                  * guest-visible half of the request. */
@@ -2314,6 +2320,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                   break;
               }
               gcm_ftl("jmp", s_fifo_getoff, tgt, put);   /* #167 */
+              frec_add("jump", NULL, s_fifo_getoff, tgt, put, 0, 0);
               s_fifo_getoff = tgt; }
             continue;
         }
@@ -2321,11 +2328,13 @@ static void gcm_rsx_process_fifo_unlocked(void)
             { u32 tgt = w & 0x1FFFFFFCu;
               if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("CALL", tgt, w); gcm_fifo_resync_why("unmapped-CALL", &s_fifo_getoff, put); break; }
               gcm_ftl("call", s_fifo_getoff, tgt, put);   /* #167 */
+              frec_add("call", NULL, s_fifo_getoff, tgt, put, 0, 0);
               s_fifo_calloff = s_fifo_getoff + 4;
               s_fifo_getoff  = tgt; }
             continue;
         }
         if (w == 0x00020000u) {                /* RET */
+            frec_add("ret", NULL, s_fifo_getoff, s_fifo_calloff, put, 0, 0);
             s_fifo_getoff = s_fifo_calloff;
             s_fifo_calloff = 0;
             continue;
@@ -2397,6 +2406,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                         g_gcm_sema_watch_ea = 0;
                     }
                     else if (m == 0x68u && vm_read32(la) != v) {
+                        frec_add("sema-acq-early", NULL, la, v, vm_read32(la), s_fifo_getoff, 0);
                         /* [NHL local patch] arm the release latch for this wait. */
                         if (g_gcm_sema_watch_ea != la) {
                             u32 be = ((v & 0xFFu) << 24) | ((v & 0xFF00u) << 8) |
@@ -2940,6 +2950,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
         }
     }
 
+    /* [NHL local patch] flight recorder: passes that moved, or stopped for another reason */
+    { static const char* last_why = NULL;
+      if (s_fifo_getoff != start_off || why != last_why) {
+          last_why = why;
+          frec_add("drain", why, start_off, s_fifo_getoff, put, 0, 0); } }
     g_gcm_fifo_drained_ea = gcm_io2ea(s_fifo_getoff);
     /* GCM_GET_EQ_PUT=1: publish `get` as having reached `put` rather than where
      * the walker actually is. A probe, not a fix -- it removes the back-pressure
@@ -2983,6 +2998,8 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
 
     if (getenv("CELLMARK_BLINKDBG"))
         printf("[RECYCLE] ring wrap: current=0x%08X -> begin=0x%08X\n", current, begin);
+    frec_add("ring-wrap", NULL, begin, current, vm_read32(GCM_CONTROL_GUEST_ADDR + 0),
+             vm_read32(GCM_CONTROL_GUEST_ADDR + 4), 0);
 
     static int s_recdbg = -1;
     if (s_recdbg < 0) s_recdbg = getenv("GCM_RECDBG") ? 1 : 0;
@@ -4284,6 +4301,10 @@ void cellGcmSetDefaultCommandBuffer(void)
 void cellGcmDumpGraphicsError(void)
 {
     printf("[cellGcmSys] DumpGraphicsError (no-op)\n");
+    /* [NHL local patch] flight recorder: the history up to the GPU failure */
+    frec_add("gfxerr", NULL, s_fifo_getoff, vm_read32(GCM_CONTROL_GUEST_ADDR + 0),
+             vm_read32(GCM_LABEL_GUEST_BASE + 0x400u), 0, 0);
+    { static int once = 0; if (!once) { once = 1; frec_trigger("gfxerr"); } }
     /* [NHL local patch] A title calls this when it has decided the GPU failed
      * it (a fence or report that never arrived). Say who called, with the
      * guest stack, and where the FIFO stood. */

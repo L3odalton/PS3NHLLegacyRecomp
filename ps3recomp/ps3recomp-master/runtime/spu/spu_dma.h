@@ -17,6 +17,7 @@
 
 #include "spu_context.h"
 #include "spu_coherency.h"
+#include "../diag/flightrec.h"   /* [NHL local patch] flight recorder */
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
@@ -941,6 +942,9 @@ static inline int mfc_diag_any(void)
 static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                                    uint32_t size, uint32_t cmd)
 {
+    frec_add(mfc_is_get(cmd) ? "dma-get" : mfc_is_put(cmd) ? "dma-put" : "dma", NULL,
+             (uint32_t)ea, lsa, size, (((uint32_t)spu->pc & SPU_LS_MASK) << 8) | (cmd & 0xFFu),
+             spu->spu_id);
     extern uint32_t g_barrier_sync_watch;   /* armed by the PPU barrier probe: full path logs */
     if (__builtin_expect(mfc_diag_any() | (g_barrier_sync_watch != 0), 0) ||
         (cmd & 0xFFFFu) == MFC_SDCRZ_CMD)
