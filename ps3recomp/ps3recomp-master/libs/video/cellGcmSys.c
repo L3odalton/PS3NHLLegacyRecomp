@@ -123,6 +123,7 @@ static void gcm_set_current_display_buffer(u32 bufferId)
 /* Configuration */
 static CellGcmConfig s_config;
 static u32 s_cmd_size;   /* [NHL local patch] [LOWCALL]: the command ring is io 0 .. s_cmd_size */
+uint32_t g_gcm_ring_ea_lo, g_gcm_ring_ea_hi;   /* [NHL local patch] build 86: the ring's EA span (spu_dma.h mfc_put_copy) */
 /* Offset pages (1MB) known to be LOCAL-memory-derived (set by
  * cellGcmAddressToOffset when the guest converts a localAddress-range EA). */
 static u8 s_local_offset_page[1024];
@@ -459,6 +460,7 @@ s32 cellGcmInit(u32 cmdSize, u32 ioSize, u32 ioAddress)
     s_config.ioAddress       = ioAddress;
     s_config.ioSize          = ioSize;
     s_cmd_size               = cmdSize;   /* [NHL local patch] [LOWCALL] */
+    g_gcm_ring_ea_lo = ioAddress; g_gcm_ring_ea_hi = ioAddress + cmdSize;   /* [NHL local patch] build 86 */
     s_config.memoryFrequency = 650000000;   /* 650 MHz */
     s_config.coreFrequency   = 500000000;   /* 500 MHz */
 

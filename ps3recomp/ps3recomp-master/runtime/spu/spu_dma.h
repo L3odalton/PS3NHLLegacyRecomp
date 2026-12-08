@@ -30,6 +30,24 @@ extern "C" {
 
 extern uint8_t* vm_base;
 
+/* [NHL local patch] build 86: SPU PUTs into the RSX command ring write their first 16 bytes LAST.
+ * Laptop 08.12. 17:47 ([LATE-PUT]): 40 times an Edge job's PUT of a command hole (0xA0-0x100 bytes)
+ * finished while the GCM drain already stood 8-0x5C bytes inside that hole, i.e. the drain went on
+ * from the hole's head while the rest was still being copied (memcpy has no store order). With the
+ * head last, a reader that sees the new head sees the whole block (x86 keeps store order; the fence
+ * keeps the compiler from reordering the two copies). g_gcm_ring_ea_lo/hi: cellGcmInit. */
+extern uint32_t g_gcm_ring_ea_lo, g_gcm_ring_ea_hi;
+static inline void mfc_put_copy(uint8_t* dst, const uint8_t* src, uint64_t ea, uint32_t size)
+{
+    if (size > 16u && (uint32_t)ea >= g_gcm_ring_ea_lo && (uint32_t)ea < g_gcm_ring_ea_hi) {
+        memcpy(dst + 16, src + 16, size - 16u);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        memcpy(dst, src, 16);
+        return;
+    }
+    memcpy(dst, src, size);
+}
+
 /* Guard against a guest DMA whose effective address lands in reserved-but-
  * uncommitted guest memory (the 4 GB VM is MEM_RESERVE; only main mem / RSX /
  * SPU / lv2-heap / stack pages are committed). A garbage EA must be treated
@@ -823,14 +841,14 @@ static __declspec(noinline) int mfc_do_transfer_full(spu_context* spu, uint32_t 
             const int span_reserved = mfc_span_reserved(a0, a1);   /* #265 */
             if (span_reserved) {
                 spu_lockline_lock();
-                memcpy(ea_ptr, ls_ptr, size);
+                mfc_put_copy(ea_ptr, ls_ptr, ea, size);   /* [NHL] head last into the command ring */
                 for (uint32_t a = a0; ; a += 128u) {
                     if (spu_coh_is_reserved(a)) spu_coh_notify_write_except(a, spu);
                     if (a == a1) break;
                 }
                 spu_lockline_unlock();
             } else {
-                memcpy(ea_ptr, ls_ptr, size);
+                mfc_put_copy(ea_ptr, ls_ptr, ea, size);   /* [NHL] head last into the command ring */
                 if (mfc_span_reserved(a0, a1))   /* #265: the per-line walk only when needed */
                     for (uint32_t a = a0; ; a += 128u) {
                         if (spu_coh_is_reserved(a)) {
@@ -992,14 +1010,14 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
         const uint32_t a0 = (uint32_t)ea & ~127u, a1 = ((uint32_t)ea + size - 1u) & ~127u;
         if (mfc_span_reserved(a0, a1)) {
             spu_lockline_lock();
-            memcpy(ea_ptr, ls_ptr, size);
+            mfc_put_copy(ea_ptr, ls_ptr, ea, size);   /* [NHL] head last into the command ring */
             for (uint32_t a = a0; ; a += 128u) {
                 if (spu_coh_is_reserved(a)) spu_coh_notify_write_except(a, spu);
                 if (a == a1) break;
             }
             spu_lockline_unlock();
         } else {
-            memcpy(ea_ptr, ls_ptr, size);
+            mfc_put_copy(ea_ptr, ls_ptr, ea, size);   /* [NHL] head last into the command ring */
             if (mfc_span_reserved(a0, a1))
                 for (uint32_t a = a0; ; a += 128u) {
                     if (spu_coh_is_reserved(a)) {

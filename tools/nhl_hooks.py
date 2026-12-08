@@ -406,6 +406,23 @@ EAL3_DECLS = ("void nhl_eal3_stage(const void* regs, const uint8_t* ls, uint32_t
               "int nhl_eal3_native(const void* regs, uint8_t* ls, uint32_t code_base, unsigned stage);   " + EAL3_MARKER)
 
 
+# [JOBLOOP] (build 86). Laptop freezes 08.12. 15:07 and 17:47: the main thread waits forever for a job
+# manager job while one SPU runs job 01F63000 in its item loop (0x2254 head, 0x227C dispatch), steps
+# at ~4e9. The loop count r95 = LS[r99+4] - r93 + 1 comes from the job's input; an end below the start
+# wraps it to ~4e9 (assumed: inconsistent input). r89/r88 walk one LS byte per item, so a count above
+# the LS size (0x40000) cannot be real: end the loop there (the job then finishes as usual).
+JOBLOOP_FILE = os.path.join(HERE, "..", "nhl", "port", "spu", "nhl_job_01F63000", "spu_recomp.c")
+JOBLOOP_FUNC = "void nhl_job_01F63000_spu_func_%08X(spu_context* ctx) {"
+JOBLOOP_MARKER = "/* [NHL-JOBLOOP] */"
+JOBLOOP_HOOKS = {0x2254: "<pre>if (ctx->gpr[95]._u32[0] > 0x40000u) { static int _jl = 0; if (_jl++ < 16) { "
+                         "const uint32_t _p = ctx->gpr[99]._u32[0] & 0x3FFF0u; fprintf(stderr, \"[JOBLOOP] #%d job 01F63000: item count "
+                         "0x%08X at index 0x%08X (r99 0x%05X: %08X %08X %08X %08X), loop ended\\n\", _jl, ctx->gpr[95]._u32[0], "
+                         "ctx->gpr[93]._u32[0], _p, __builtin_bswap32(*(const uint32_t*)(ctx->ls + _p)), "
+                         "__builtin_bswap32(*(const uint32_t*)(ctx->ls + _p + 4)), __builtin_bswap32(*(const uint32_t*)(ctx->ls + _p + 8)), "
+                         "__builtin_bswap32(*(const uint32_t*)(ctx->ls + _p + 12))); } ctx->gpr[95]._u32[0] = 0; }"}
+JOBLOOP_DECLS = "/* job loop guard, see tools/nhl_hooks.py */   " + JOBLOOP_MARKER
+
+
 def apply_spu_hooks(tag, path, func_fmt, marker, hooks, decls, check_only):
     with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
         lines = f.read().split("\n")
@@ -638,6 +655,7 @@ def main():
     ok = apply_spu_hooks("EAL3", EAL3_FILE, EAL3_FUNC, EAL3_MARKER, EAL3_HOOKS, EAL3_DECLS, check_only) and ok
     ok = apply_spu_hooks("EAL3H", EAL3_FILE, EAL3_FUNC, EAL3H_MARKER, EAL3H_HOOKS, EAL3H_DECLS, check_only) and ok
     ok = apply_spu_hooks("CMDSCAN", CMDSCAN_FILE, CMDSCAN_FUNC, CMDSCAN_MARKER, CMDSCAN_HOOKS, CMDSCAN_DECLS, check_only) and ok
+    ok = apply_spu_hooks("JOBLOOP", JOBLOOP_FILE, JOBLOOP_FUNC, JOBLOOP_MARKER, JOBLOOP_HOOKS, JOBLOOP_DECLS, check_only) and ok
     ok = apply_dmaloop_hooks(check_only) and ok
     sys.exit(0 if ok else 1)
 
