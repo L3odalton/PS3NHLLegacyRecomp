@@ -76,6 +76,9 @@ typedef struct {
     float* sx, * sy;       /* cull: screen position per vertex */
     int32_t* ix, * iy;     /* rounded to the sample grid */
     int32_t* flags;        /* outside x+ x- y+ y- z+ z- <<7..2, w > 0 <<1 */
+    /* [EDGE-CHECK] diagnostics: this segment and where the one before it on this thread put its output */
+    uint32_t seg, mode, pal_count, pal_lsa, wgt_lsa, flag85;
+    uint32_t out, bytes, cfg0, prev_out, prev_bytes, prev_cfg;
 } State;
 
 static _Thread_local State* t_state;
@@ -164,6 +167,35 @@ static int fall_back(const uint8_t* cfg, const char* why)
     return 0;
 }
 
+/* [EDGE-CHECK] An index at or above the vertex count means the list in LS is not this segment's
+ * (laptop, 08.12.: shadow draws whose index buffer held vertex output). Called at the cull (stage 6,
+ * list as decoded) and at the compress (stage 9, list as just sent out), for native and lifted segments. */
+static long s_check_bad;
+static void check_list(State* s, const void* c, const uint8_t* ls, unsigned stage)
+{
+    const uint32_t ctx = reg(c, 3) & LS_MASK;
+    const uint8_t* cfg = ls + ctx;
+    const unsigned nv = (unsigned)cfg[8] << 8 | cfg[9], ni = (unsigned)cfg[C_NI] << 8 | cfg[C_NI + 1];
+    const uint32_t list = rd32(ls + ctx + C_INDEXES) & LS_MASK;
+    if (!nv || !ni || list + ni * 2 > LS_MASK) return;
+    unsigned bad = ni;
+    for (unsigned i = 0; i < ni; i++)
+        if (((unsigned)ls[list + i * 2] << 8 | ls[list + i * 2 + 1]) >= nv) { bad = i; break; }
+    if (bad == ni) return;
+    const long n = __atomic_fetch_add(&s_check_bad, 1, __ATOMIC_RELAXED);
+    if (n >= 48 && n % 2000) return;
+    const uint8_t* l = ls + list;
+    fprintf(stderr, "[EDGE-CHECK] #%ld stage %X %s seg %u: index %u of %u >= nv %u | cfg %08X %08X %08X %08X | list %05X free %05X vtx_in %05X pos %05X"
+            " | arg r4 %X r5 %X | cull mode %u pal %u@%05X wgt %05X r85 %X | prev out %05X+%X cfg %08X | list: %04X %04X %04X %04X %04X %04X %04X %04X\n",
+            n, stage, s->active ? "native" : "lifted", s->seg, bad, ni, nv,
+            rd32(cfg), rd32(cfg + 4), rd32(cfg + 8), rd32(cfg + 12), list, rd32(ls + ctx + C_FREE), rd32(ls + ctx + C_VTX_IN), rd32(ls + ctx + C_POS),
+            reg(c, 4), reg(c, 5), s->mode, s->pal_count, s->pal_lsa, s->wgt_lsa, s->flag85, s->prev_out, s->prev_bytes, s->prev_cfg,
+            l[0] << 8 | l[1], l[2] << 8 | l[3], l[4] << 8 | l[5], l[6] << 8 | l[7], l[8] << 8 | l[9], l[10] << 8 | l[11], l[12] << 8 | l[13], l[14] << 8 | l[15]);
+    if (stage & EDGE_PROG2)
+        fprintf(stderr, "[EDGE-CHECK] #%ld inputs: idx %05X pal %05X wgt %05X vtx %05X fixed %05X\n", n,
+                rd32(ls + 0xDEE0), rd32(ls + 0xDEF0), rd32(ls + 0xDF00), rd32(ls + 0xDF10), rd32(ls + 0xDF20));
+}
+
 /* func 0xA048: r3 ctx, r4 vertexes, r5 fixed offsets, r6/r7 secondary stream. r82 = record (caller). */
 static int stage_decompress(const void* c, uint8_t* ls, int prog2)
 {
@@ -171,6 +203,8 @@ static int stage_decompress(const void* c, uint8_t* ls, int prog2)
     const uint32_t ctx = reg(c, 3) & LS_MASK, rec = reg(c, 82) & LS_MASK;
     const uint8_t* cfg = ls + ctx;
     s->active = 0;
+    s->prev_out = s->out; s->prev_bytes = s->bytes; s->prev_cfg = s->cfg0; s->out = s->bytes = 0;
+    s->seg++; s->mode = 9; s->pal_count = 0; s->pal_lsa = s->wgt_lsa = 0; s->flag85 = reg(c, 85);
     const unsigned tables = cfg[0] & 15;   /* uniform tables = attributes in the stream */
     if ((cfg[0] != 0x83 && cfg[0] != 0x81) || cfg[2] != 0xFF || cfg[3] != 0 || cfg[4] > (tables == 3) || cfg[5] != 0xFF || cfg[7] != 0)
         return fall_back(cfg, "config");
@@ -275,6 +309,7 @@ static int stage_skin(const void* c, uint8_t* ls)
     const uint8_t* cfg = ls + ctx;
     const unsigned nv = (unsigned)cfg[8] << 8 | cfg[9], flavor = cfg[6] & 15, outfmt = cfg[4];
     const uint32_t count = reg(c, 5);
+    s->pal_count = count; s->pal_lsa = pal; s->wgt_lsa = wgt;
     const uint8_t* in = ls + (rd32(ls + ctx + C_VTX_IN) & LS_MASK);
     const Layout L = s->in;
     const uint8_t* w = ls + wgt;
@@ -469,8 +504,15 @@ int nhl_edge_native(void* c, uint8_t* ls, unsigned stage)
     switch (stage & 0xFF) {
     case 3: return stage_decompress(c, ls, (stage & EDGE_PROG2) != 0);
     case 4: return stage_skin(c, ls);
-    case 6: return stage_cull(c, ls);
-    case 9: return stage_compress(c, ls);
+    case 6: state()->mode = reg(c, 4); check_list(state(), c, ls, stage); return stage_cull(c, ls);
+    case 9: {
+        State* s = state();
+        const uint32_t ctx = reg(c, 3) & LS_MASK;
+        check_list(s, c, ls, stage);
+        s->out = rd32(ls + ctx + C_FREE); s->cfg0 = rd32(ls + ctx);
+        s->bytes = ((unsigned)ls[ctx + 8] << 8 | ls[ctx + 9]) * (ls[ctx + 4] ? 20u : 12u);
+        return stage_compress(c, ls);
+    }
     default: return 0;
     }
 }
