@@ -13132,7 +13132,19 @@ static u32 gpu_vtx_draw(const rsx_state* st, u32 prim, int indexed, u32 first, u
             if (ix < lo) lo = ix; if (ix > hi) hi = ix; }
         /* a few far-apart indices would copy a huge span: leave those to the CPU
          * (64-bit: a 0xFFFFFFFF restart index made hi - lo + 1 wrap to 0) */
-        if ((u64)hi - lo + 1u > (u64)count * 4u + 4096u) { s_gv.fb_sparse++; return 0; }
+        if ((u64)hi - lo + 1u > (u64)count * 4u + 4096u) {
+            /* [SPARSE] the first of these, and one every 5000 after: which draw has indices this far
+             * apart. A PC run has none; the LAN laptop ran ~5000/s from one moment on (08.12.). */
+            { static u32 n = 0;
+              if (n < 24u || (n % 5000u) == 0u) {
+                  u32 v[8] = {0}; for (u32 k = 0; k < 8u && k < count; k++) v[k] = idx_at(&ir, first + k);
+                  fprintf(stderr, "[SPARSE] #%u prim=%u first=%u count=%u lo=0x%X hi=0x%X %s idx@0x%08X dma=0x%X fp=0x%08X rt=0x%08X a0 off=0x%08X stride=%u | %X %X %X %X %X %X %X %X%c",
+                          n, prim, first, count, lo, hi, ir.u16 ? "u16" : "u32", st->index_array_offset, st->index_array_dma,
+                          st->shader_program, st->surface_color_offset[0], st->vertex_attribs[0].offset, st->vertex_attribs[0].stride,
+                          v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], 10);
+              }
+              n++; }
+            s_gv.fb_sparse++; return 0; }
     }
     /* #225: a GPU-fetch geometry draw may get its VS in the background; display
      * draws and full-screen passes compile now. #225c: a shadow-pass draw (colour
