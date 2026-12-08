@@ -27,7 +27,8 @@
  *                  the event data (SceNpBasicExtendedAttachmentData)
  *   func_0079EABC  on sysutil 0x0151 (an invitation accepted in the XMB) loads
  *                  attachment 1 and joins: the receiving side on the console,
- *                  so an invitation that comes in is shown at once
+ *                  so a new invitation gets a small notice and the PS button
+ *                  (keyboard: Home) opens the list, as the XMB would
  *   func_00A8FE60  registers func_00A8FFE0 with RegisterContextSensitiveHandler;
  *                  func_00A8F9C8 drains sceNpBasicGetEvent until 0x8002A66A
  * Event numbers and error codes other than 13 and 0x8002A66A are the SDK's
