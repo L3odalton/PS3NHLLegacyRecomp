@@ -2397,6 +2397,8 @@ int spu_jobskip_check(spu_context* ctx)
         fprintf(stderr, "[JOBSKIP] #%ld spu=0x%X job 01F63000 started with foreign input (first item 0x%X, "
                 "list at LS 0x%05X end 0x%X): returned without running\n",
                 n, (unsigned)ctx->spu_id, first, list, end);
+    /* The first two: the whole GET ring (descriptors read before this call, guest memory now). */
+    if (n <= 2) { spu_gring_dump(ctx, 160u, "JOBSKIP"); fflush(stderr); }
     return 1;
 }
 uint32_t spu_jobloop_bad(spu_context* ctx)
