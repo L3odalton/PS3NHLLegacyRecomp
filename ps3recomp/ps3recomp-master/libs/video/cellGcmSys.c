@@ -2209,6 +2209,19 @@ static void gcm_rsx_process_fifo_unlocked(void)
                * is what throttles a title on hardware. GCM_VSYNC_CATCHUP=<bytes>. */
               static u32 vcu = 0;
               if (!vcu) { const char* e = getenv("GCM_VSYNC_CATCHUP"); vcu = e ? (u32)strtoul(e, 0, 0) : 0x400000u; }
+              /* [NHL local patch] GCM_VSYNC_CATCHUP_EXIT=<bytes>: once the backlog has reached the
+               * catch-up threshold, keep catching up until it is below this. Without it the drain
+               * goes back to one flip per tick just under the threshold and the lag stays for good:
+               * NHL on a slow machine sat 3 to 4 frames behind after one shader-compile stall, and
+               * its shadow geometry (written to addresses the game reuses every other frame) was
+               * read after the game had overwritten it. Default: same as the threshold. */
+              static u32 vcx = 0; static int lag = 0;
+              if (!vcx) { const char* e = getenv("GCM_VSYNC_CATCHUP_EXIT"); vcx = e ? (u32)strtoul(e, 0, 0) : vcu; if (!vcx || vcx > vcu) vcx = vcu; }
+              { const u32 bl = put >= s_fifo_getoff ? put - s_fifo_getoff : 0;
+                const int was = lag;
+                if (bl >= vcu) lag = 1; else if (bl < vcx) lag = 0;
+                if (lag != was && vcx != vcu) { static int n = 0; if (n++ < 60) fprintf(stderr, "[gcm-lag] catch-up %s, backlog 0x%X\n", lag ? "on" : "off", bl); } }
+              const u32 lim = lag ? vcx : vcu;
               /* [NHL local patch #168] ...and not after a consumed flip either. With the
                * 64 KB threshold the drain went on past the flip into the NEXT frame whenever
                * ~400 KB were queued (NHL in a match), so the flip's present showed the next
@@ -2217,9 +2230,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
                * draws in one batch (play222 NHL_FLIPTL; ~5 of 60 frames/s). In vsync mode
                * the flip ends the batch unless the backlog is the 4 MB catch-up case. */
               static int s_fc = -1; if (s_fc < 0) { const char* e = getenv("GCM_FLIP_CUT"); s_fc = (e && *e == '0') ? 0 : 1; }
-              if (vs && s_fc && s_flip_mode == CELL_GCM_DISPLAY_VSYNC) flip_catchup = vcu;
+              if (vs && s_fc && s_flip_mode == CELL_GCM_DISPLAY_VSYNC) flip_catchup = lim;
               if (vs && s_flip_mode == CELL_GCM_DISPLAY_VSYNC) {
-                  if (put < s_fifo_getoff || put - s_fifo_getoff < vcu) {
+                  if (put < s_fifo_getoff || put - s_fifo_getoff < lim) {
                       if (InterlockedCompareExchange(&s_vsync_flip_used, 1, 0) != 0) {
                           if (!s_vsync_hold) InterlockedIncrement(&s_st_holds);
                           if (!s_vsync_hold) gcm_ftl("mkHOLD", s_fifo_getoff, w, put);   /* #167 */

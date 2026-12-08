@@ -41,6 +41,8 @@ const char* const kDefaults[][2] = {
     { "GCM_SEMA_ACQUIRE", "1" }, { "GCM_NO_AUTOMAP", "1" }, { "GCM_TITLE_RECYCLE", "0" },
     { "SPU_MICROSTEP", "0" }, { "SPU_RESIDENT_REJOIN", "1" }, { "SPU_POLL_LSA", "3EE00" },
     { "GCM_REF_IMMEDIATE", "1" }, { "GCM_PARK_GRACE_MS", "10000" },
+    // RSX lag: catch up from 1 MB of queued commands down to 576 KB (a match frame is about 400 KB); [gcmstat] shows the backlog
+    { "GCM_VSYNC_CATCHUP", "0x100000" }, { "GCM_VSYNC_CATCHUP_EXIT", "0x90000" }, { "GCM_STAT", "1" },
     { "PS3_TICK_LR", "0077363C" }, { "PS3_TICK_TID", "1" },
     { "VP_NOFIXPROJ", "1" },
     { "NHL_SPU_PRIO", "auto" }, { "NHL_SPU_CORES", "auto" },   // #258: on for >= 8 cores + SMT
