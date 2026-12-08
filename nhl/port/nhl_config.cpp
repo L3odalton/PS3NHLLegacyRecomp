@@ -42,7 +42,7 @@ const char* const kDefaults[][2] = {
     { "SPU_MICROSTEP", "0" }, { "SPU_RESIDENT_REJOIN", "1" }, { "SPU_POLL_LSA", "3EE00" },
     { "GCM_REF_IMMEDIATE", "1" }, { "GCM_PARK_GRACE_MS", "10000" },
     { "GCM_STAT", "1" },   // [gcmstat] once a second: flips, holds, get/put (diagnostic for the laptop's FIFO replay, 08.12.)
-    { "GCM_LOWCALL_HOLD_MS", "500" },   // [LOWCALL] build 81: hold on a CALL below io 0x1000 instead of replaying the ring
+    { "GCM_LOWCALL_HOLD_MS", "100" },   // [LOWCALL] build 81: hold on a CALL below io 0x1000 instead of replaying the ring; 100 ms since build 85 (laptop 15:07: the slot never changed within 500 ms)
     { "PS3_TICK_LR", "0077363C" }, { "PS3_TICK_TID", "1" },
     { "VP_NOFIXPROJ", "1" },
     { "NHL_SPU_PRIO", "auto" }, { "NHL_SPU_CORES", "auto" },   // #258: on for >= 8 cores + SMT

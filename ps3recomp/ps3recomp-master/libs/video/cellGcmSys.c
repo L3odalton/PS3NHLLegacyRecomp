@@ -841,6 +841,26 @@ void cellGcmTickVBlank(void)
             const long long t = g_game_ticks;
             if (t != seen) { seen = t; seen_t = now; }
             const int active = now - seen_t < idle_ms;   /* the main loop is running (not a load) */
+            /* [NHL local patch] build 85: flip-coupled loop at k = 1. Laptop 08.12. (frame_skip = 1),
+             * replays and cut scenes: screen times alternate 66 / 250 ms (6 pictures/s, 3 updates/s),
+             * 23 of 102 releases by the safety hold. There the main loop waits for a flip before it
+             * updates, so the gate waits for an update that waits for the gate, every second picture,
+             * until hold_ms. Evidence: the update arrives within 50 ms of a hold release. After 4 such
+             * releases in a row the gate stops asking for an update for 30 s (pictures still go out
+             * on the #350 lock's vblank grid). A slow but free-running loop (Deck match) rarely hits
+             * the hold and does not tick right after it four times running. */
+            static unsigned long long hold_rel_t, free_until; static long long hold_rel_tick;
+            static int quick_n; static long n_free;
+            if (hold_rel_t && t != hold_rel_tick) {
+                if (now - hold_rel_t <= 50) {
+                    if (++quick_n >= 4 && now >= free_until) {
+                        free_until = now + 30000; n_free++; quick_n = 0;
+                        static int nl = 0; if (nl++ < 20) fprintf(stderr, "[ftick] main loop waits on the flip: no update gate for 30 s\n");
+                    }
+                } else quick_n = 0;
+                hold_rel_t = 0;
+            }
+            const int gate_free = now < free_until;
             /* [NHL local patch #350] GCM_FLIP_LOCK (default 1 = on; 0 = off; live token fpace=0/1; ini [video]
              * frame_pacing): an even frame-rate lock, 30 -> 20 -> 15, replacing #349's game-time
              * holds (deck23real: holding a release only made the next picture carry more steps,
@@ -872,7 +892,7 @@ void cellGcmTickVBlank(void)
             if (!lock) { lv = lv0; have_ready = 0; w_rel = w_late = w_fast = 0; w_t = now; fast_t = 0; }
             if (lock) {
                 const u32 since = s_vblank_count - rel_vbl;
-                const int upd = t - at_clear >= eff;
+                const int upd = t - at_clear >= eff || gate_free;
                 const int flip_ready = s_vsync_hold || s_vsync_flip_used == 0;
                 if (upd && flip_ready && !have_ready) { have_ready = 1; ready_vbl = s_vblank_count; }
                 allow = 0;
@@ -880,6 +900,8 @@ void cellGcmTickVBlank(void)
                     if (upd && flip_ready) allow = 1;
                     else if (now - clear_t < hold_ms) n_gated++;
                     else { allow = 1; n_hold++;
+                           if (hold_rel_t) quick_n = 0;   /* no update since the last hold release */
+                           hold_rel_t = now; hold_rel_tick = t;
                            if (eff > 1 && now - seen_t >= hold_ms / 2) coupled_until = now + 30000; }
                 }
                 if (allow) {
@@ -907,9 +929,11 @@ void cellGcmTickVBlank(void)
                     }
                     w_rel = w_late = w_fast = 0; w_t = now;
                 }
-            } else if (allow && active && t - at_clear < eff) {
+            } else if (allow && active && t - at_clear < eff && !gate_free) {
                 if (now - clear_t < hold_ms) { allow = 0; n_gated++; }
                 else { n_hold++;                    /* released by the safety hold */
+                       if (hold_rel_t) quick_n = 0;
+                       hold_rel_t = now; hold_rel_tick = t;
                        /* the update stalled behind the held flip (none in the last half of the
                         * hold) = flip-coupled loop; a false alarm only means k = 1 (safe) */
                        if (eff > 1 && now - seen_t >= hold_ms / 2) coupled_until = now + 30000; }
@@ -947,8 +971,8 @@ void cellGcmTickVBlank(void)
                                           l_ihist[0] = l_ihist[1] = l_ihist[2] = l_ihist[3] = 0;
                                           p_hist[0] = p_hist[1] = p_hist[2] = p_hist[3] = p_hist[4] = 0; } }
             if (now - log_t >= 10000) {
-                if (log_t) fprintf(stderr, "[ftick] 10s: released %ld (by hold %ld) gated vblanks %ld, ticks %lld\n",
-                                   n_rel, n_hold, n_gated, t);
+                if (log_t) fprintf(stderr, "[ftick] 10s: released %ld (by hold %ld) gated vblanks %ld, ticks %lld%s (free spells %ld)\n",
+                                   n_rel, n_hold, n_gated, t, gate_free ? ", gate free" : "", n_free);
                 log_t = now; n_gated = n_hold = n_rel = 0;
             }
         } }
@@ -1060,9 +1084,50 @@ static unsigned gcm_lowcall_hold_ms(void)
 }
 static struct { u32 from, to, put; char kind; } s_xfer[48];
 static u32 s_xfer_n;
+/* [NHL local patch] [REALIGN] (build 85): where the drain's current linear stretch began (the target
+ * of its last JUMP / CALL / RET, or a resync landing). Inside the stretch it has walked every word
+ * from here, so a header-by-header walk from here over today's memory says where it should be. */
+static u32 s_lin_anchor;
+static u32 s_realign_off, s_realign_w;   /* the last spot checked, so a held CALL is walked once */
+static volatile u32 s_late_put_hits;
+/* Laptop 08.12. 15:32 (Freeze B): after RET -> 0x110164 the drain walked 160 KB of ring and then took
+ * a method ARGUMENT (00001416 at 0x138E44) as CALL 0x1414. The same words, read again a moment later
+ * for the dump, parse cleanly through that spot: what the drain read was not what stood there by
+ * then. It then resynced to put, skipping the frame, and froze on a park the game never patched.
+ * gcm_realign() walks headers from the anchor to the drain's position over the current memory and
+ * returns where the drain belongs: the first header boundary at or past `getoff`, or an earlier
+ * JUMP / CALL / RET the drain never took. `getoff` when the walk agrees with the drain or cannot
+ * tell (unmapped word, stretch longer than 1 MB, boundary past put). */
+static u32 gcm_realign(u32 getoff, u32 put, const char* why)
+{
+    extern u32 gcm_io2ea_pub(u32 io);
+    const u32 a = s_lin_anchor;
+    if (!a || a >= getoff || getoff - a > 0x100000u) return getoff;
+    u32 p = a, xfer = 0;
+    while (p < getoff) {
+        const u32 ea = gcm_io2ea_pub(p);
+        if (!ea) return getoff;
+        const u32 w = vm_read32(ea), type = w >> 29;
+        if ((w & 0xFFFF0000u) == 0xFEAD0000u) { p += 4; continue; }   /* flip word, one word */
+        if (type == 1 || (w & 3u) == 2u || w == 0x00020000u) { xfer = w; break; }
+        if (type == 0 || type == 2) p += 4u + ((w >> 18) & 0x7FFu) * 4u;
+        else p += 4;                                                   /* the drain skips it too */
+    }
+    if (p == getoff || (put >= getoff && p > put)) return getoff;
+    static int n = 0;
+    if (n++ < 40) {
+        fprintf(stderr, "[REALIGN] #%d (%s) drain at %06X, stretch from %06X, today's words put a %s at %06X;"
+                " continuing there (put %06X, late PUTs so far %u). Words at the drain:",
+                n, why, getoff, a, xfer ? "transfer" : "header", p, put, s_late_put_hits);
+        for (int j = -4; j < 4; j++) { const u32 e = gcm_io2ea_pub(getoff + (u32)(j * 4)); fprintf(stderr, " %08X", e ? vm_read32(e) : 0xDEADDEADu); }
+        fprintf(stderr, "\n");
+    }
+    return p;
+}
 static void gcm_xfer_note(char kind, u32 from, u32 to, u32 put)
 {
     extern u32 gcm_io2ea_pub(u32 io);
+    s_lin_anchor = to;
     s_xfer[s_xfer_n % 48].from = from; s_xfer[s_xfer_n % 48].to = to; s_xfer[s_xfer_n % 48].put = put; s_xfer[s_xfer_n % 48].kind = kind;
     s_xfer_n++;
     if (kind == 'R' || to >= from || put <= to || put - to < 0x100000u) return;
@@ -1801,15 +1866,20 @@ void gcm_note_spu_put(u32 ea, u32 size)
      * the crowd variant) write ring content only AFTER the drain has already walked over that spot,
      * i.e. the drain executed what was there before? Flag a PUT into the ring that ends at most 128 KB
      * behind the drain while put is ahead of it (no wrap pending, so this is the current lap). */
+    /* Build 85: also a PUT that spans the drain's position (it was walking the words being written),
+     * and whether the PUT lies inside the drain's current linear stretch ([REALIGN] anchor). */
     if (io < s_cmd_size) {
-        const u32 get = s_fifo_getoff, cput = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
-        if (cput >= get && io + size <= get && get - (io + size) < 0x20000u) {
+        const u32 get = s_fifo_getoff, cput = vm_read32(GCM_CONTROL_GUEST_ADDR + 0), anc = s_lin_anchor;
+        if (cput >= get && io < get && get - io < 0x20000u) {
             static int n_late = 0;
+            s_late_put_hits++;
             if (n_late++ < 40) {
                 extern void spu_dma_owner(char* out, size_t n);
                 char who[480]; spu_dma_owner(who, sizeof who);
-                fprintf(stderr, "[LATE-PUT] #%d PUT io %06X+0x%X ends 0x%X behind the drain (get %06X, put %06X)"
-                        " | first words %08X %08X %08X %08X | %s\n", n_late, io, size, get - (io + size), get, cput,
+                fprintf(stderr, "[LATE-PUT] #%d PUT io %06X+0x%X %s 0x%X %s the drain (get %06X, put %06X, stretch from %06X%s)"
+                        " | first words %08X %08X %08X %08X | %s\n", n_late, io, size,
+                        io + size > get ? "spans the drain, starts" : "ends", io + size > get ? get - io : get - (io + size),
+                        io + size > get ? "before" : "behind", get, cput, anc, anc && io >= anc ? ", inside it" : "",
                         vm_read32(ea), size > 4 ? vm_read32(ea + 4) : 0, size > 8 ? vm_read32(ea + 8) : 0,
                         size > 12 ? vm_read32(ea + 12) : 0, who);
             }
@@ -1893,6 +1963,7 @@ static void gcm_fifo_resync_why(const char* why, u32* getoff, u32 put)
                     " 0x%08X..0x%08X\n", rescued, from, land); }
     }
     *getoff = land;
+    s_lin_anchor = land;   /* [NHL local patch] [REALIGN] */
 }
 
 static void gcm_fifo_dump_around(u32 getoff)
@@ -2248,6 +2319,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                             s_fifo_getoff, put);
             }
             s_fifo_getoff = put;
+            s_lin_anchor = put;   /* [NHL local patch] [REALIGN] */
             why = "no-io-mapping";
             break;
         }
@@ -2365,6 +2437,14 @@ static void gcm_rsx_process_fifo_unlocked(void)
               if (_rd) fprintf(stderr, "[JMP] %08X -> %08X (put=%08X)\n",
                                s_fifo_getoff, w & 0x1FFFFFFCu, put); }
             { u32 tgt = w & 0x1FFFFFFCu;
+              /* [NHL local patch] [REALIGN]: a JUMP into nothing or far back below put is checked
+               * against today's words first (once per spot). */
+              if ((!gcm_io2ea(tgt) || (tgt < s_fifo_getoff && put > tgt && put - tgt >= 0x100000u)) &&
+                  (s_realign_off != s_fifo_getoff || s_realign_w != w)) {
+                  s_realign_off = s_fifo_getoff; s_realign_w = w;
+                  const u32 p = gcm_realign(s_fifo_getoff, put, "JUMP");
+                  if (p != s_fifo_getoff) { s_fifo_getoff = p; continue; }
+              }
               if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("JUMP", tgt, w); gcm_fifo_dump_around(s_fifo_getoff); gcm_fifo_resync_why("unmapped-JUMP", &s_fifo_getoff, put); break; }
               /* A JUMP to its own address is the "park the RSX here" idiom:
                * the title leaves it at the write head so the GPU stops if it
@@ -2414,6 +2494,14 @@ static void gcm_rsx_process_fifo_unlocked(void)
         }
         if ((w & 3) == 2) {                    /* CALL: offset | 2 */
             { u32 tgt = w & 0x1FFFFFFCu;
+              /* [NHL local patch] [REALIGN]: a CALL below io 0x1000, into nothing or far back below put
+               * is checked against today's words first (once per spot). */
+              if ((tgt < 0x1000u || !gcm_io2ea(tgt) || (tgt < s_fifo_getoff && put > tgt && put - tgt >= 0x100000u)) &&
+                  (s_realign_off != s_fifo_getoff || s_realign_w != w)) {
+                  s_realign_off = s_fifo_getoff; s_realign_w = w;
+                  const u32 p = gcm_realign(s_fifo_getoff, put, "CALL");
+                  if (p != s_fifo_getoff) { s_fifo_getoff = p; continue; }
+              }
               if (tgt < 0x1000u && gcm_lowcall_hold_ms()) {   /* [NHL local patch] [LOWCALL] */
                   const unsigned long long now = ps3_ms_now();
                   if (s_lowcall_off != s_fifo_getoff || s_lowcall_w != w) {
