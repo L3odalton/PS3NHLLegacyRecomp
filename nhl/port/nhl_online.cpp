@@ -2,24 +2,33 @@
  *
  * The game's TLS layer accepts a server certificate only if it chains to one of
  * six authorities compiled into the program. A replacement server cannot have
- * such a certificate, so with NHL_ONLINE_CA=<file> ([online] ca in
- * nhl_settings.ini) one slot of that table is overwritten in guest memory with
- * the authority the server created for itself. The program file on disk is not
- * touched, and without the setting nothing happens.
+ * such a certificate, so when the game is redirected to one (PS3_NET_REDIRECT)
+ * it fetches that server's authority at start and overwrites one slot of the
+ * table in guest memory with it. The program file on disk is not touched, and
+ * without a redirect nothing happens.
  *
- * The file is the server's public export, key=value lines:
+ * The authority comes from the server's HTTP port, the game's own port 5077,
+ * as key=value lines (Legacy Connected: GET /legacyconnected/ca):
  *   country, state, city, organization, unit, common_name, exponent (hex),
  *   modulus (hex)
+ * It is fetched in the clear from the same address the TLS connection goes
+ * to, so it only makes the game accept the server it was pointed at; it does
+ * not protect against someone in between.
  *
  * Addresses are those of the 1.01 program; the slot's current contents are
  * checked first and anything unexpected is left alone. */
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <winsock2.h>
+#include <ws2tcpip.h>
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -56,6 +65,10 @@ constexpr uint32_t kModSize     = 256;
 constexpr uint32_t kModPtr      = 0x01B4E070u;
 constexpr char     kExpectName[] = "GOS 2013 Certificate Authority";
 
+constexpr uint16_t kHttpPort    = 5077;   /* the game's own auxiliary HTTP port */
+constexpr char     kCaRoute[]   = "/legacyconnected/ca";
+constexpr int      kTimeoutMs   = 3000;   /* a server that is not running delays the start by this */
+
 bool parse_hex(const std::string& s, std::vector<uint8_t>& out)
 {
     if (s.empty() || s.size() % 2) return false;
@@ -76,15 +89,63 @@ void put_text(uint32_t ea, uint32_t len, const std::string& s)
     memcpy(p, s.data(), s.size() < len - 1 ? s.size() : len - 1);
 }
 
+/* GET kCaRoute from ip:kHttpPort; the body of a 200 reply, or "" on any failure. */
+std::string fetch_ca(const char* ip)
+{
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return "";
+    std::string body;
+    const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(kHttpPort);
+    if (s != INVALID_SOCKET && inet_pton(AF_INET, ip, &a.sin_addr) == 1) {
+        /* connect with a timeout, then blocking reads with one */
+        u_long nonblocking = 1;
+        ioctlsocket(s, FIONBIO, &nonblocking);
+        connect(s, reinterpret_cast<const sockaddr*>(&a), sizeof a);
+        fd_set wr, ex;
+        FD_ZERO(&wr); FD_SET(s, &wr);
+        FD_ZERO(&ex); FD_SET(s, &ex);
+        timeval tv{ kTimeoutMs / 1000, (kTimeoutMs % 1000) * 1000 };
+        if (select(0, nullptr, &wr, &ex, &tv) > 0 && FD_ISSET(s, &wr)) {
+            nonblocking = 0;
+            ioctlsocket(s, FIONBIO, &nonblocking);
+            const DWORD ms = kTimeoutMs;
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
+            const std::string req = std::string("GET ") + kCaRoute + " HTTP/1.0\r\nHost: " + ip + "\r\n\r\n";
+            if (send(s, req.data(), static_cast<int>(req.size()), 0) == static_cast<int>(req.size())) {
+                std::string resp;
+                char buf[4096];
+                int n;
+                while (resp.size() < 65536 && (n = recv(s, buf, sizeof buf, 0)) > 0) resp.append(buf, n);
+                const size_t line = resp.find("\r\n"), head = resp.find("\r\n\r\n");
+                if (resp.compare(0, 5, "HTTP/") == 0 && head != std::string::npos &&
+                    resp.find(" 200") < line)
+                    body = resp.substr(head + 4);
+            }
+        }
+    }
+    if (s != INVALID_SOCKET) closesocket(s);
+    WSACleanup();
+    return body;
+}
+
 }  // namespace
 
 extern "C" void nhl_online_boot(void)
 {
-    const char* path = getenv("NHL_ONLINE_CA");
-    if (!path || !*path) return;
+    const char* ip = getenv("PS3_NET_REDIRECT");
+    if (!ip || !*ip) return;
 
-    std::ifstream in(path);
-    if (!in) { printf("[online] CA file not readable: %s\n", path); return; }
+    const std::string text = fetch_ca(ip);
+    if (text.empty()) {
+        printf("[online] no certificate authority from %s:%u%s (server not running?): "
+               "online play will fail until the game is restarted with the server up\n",
+               ip, kHttpPort, kCaRoute);
+        return;
+    }
+    std::istringstream in(text);
     std::map<std::string, std::string> kv;
     for (std::string line; std::getline(in, line);) {
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
@@ -96,8 +157,8 @@ extern "C" void nhl_online_boot(void)
     if (!parse_hex(kv["modulus"], mod) || !parse_hex(kv["exponent"], exp) ||
         mod.size() != kModSize || exp.empty() || exp.size() > kLenExp ||
         kv["common_name"].empty()) {
-        printf("[online] CA file rejected (need a %u-bit modulus, an exponent and a common_name): %s\n",
-               kModSize * 8, path);
+        printf("[online] certificate authority from %s rejected (need a %u-bit modulus, an exponent "
+               "and a common_name)\n", ip, kModSize * 8);
         return;
     }
 
@@ -118,7 +179,7 @@ extern "C" void nhl_online_boot(void)
     vm_write32(kSlot + kOffExpSize, static_cast<uint32_t>(exp.size()));
     memset(vm_ptr8(kSlot + kOffExp), 0, kLenExp);
     memcpy(vm_ptr8(kSlot + kOffExp), exp.data(), exp.size());
-    printf("[online] trusting self-hosted authority \"%s\"\n", kv["common_name"].c_str());
+    printf("[online] trusting \"%s\" from %s\n", kv["common_name"].c_str(), ip);
 }
 
 /* The all-star game of an online league.
