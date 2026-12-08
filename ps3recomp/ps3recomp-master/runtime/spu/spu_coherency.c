@@ -214,6 +214,28 @@ static void ctx_code_at(const spu_context* c, uint32_t a, char* out, size_t n)
         }
     }
 }
+/* [NHL local patch] [LOWCALL-PUT] (build 81): one line naming the SPU that issued a DMA -- image,
+ * pc / lr with their resident code, and the first saved link registers on its stack (lifted code
+ * keeps LS current but not always ctx->pc, so the stack is the reliable part). */
+void spu_dma_owner_text(const spu_context* c, char* out, size_t n)
+{
+    if (!c || !c->ls) { snprintf(out, n, "no SPU context"); return; }
+    const uint32_t pc = (uint32_t)c->pc & SPU_LS_MASK, lr = c->gpr[0]._u32[0] & SPU_LS_MASK,
+                   sp = c->gpr[1]._u32[0] & SPU_LS_MASK;
+    char a[96], b[96];
+    ctx_code_at(c, pc, a, sizeof a); ctx_code_at(c, lr, b, sizeof b);
+    int p = snprintf(out, n, "spu=0x%X img=%d pc=0x%05X (%s) lr=0x%05X (%s) stack:", (unsigned)c->spu_id, c->image_id,
+                     pc, a, lr, b);
+    uint32_t s = sp;
+    for (int k = 0; k < 4 && p > 0 && (size_t)p < n; k++) {
+        const uint32_t up = ls_rd32(c, s) & SPU_LS_MASK;
+        if (up <= s || up >= SPU_LS_SIZE - 32) break;
+        const uint32_t r = ls_rd32(c, up + 16) & SPU_LS_MASK;
+        ctx_code_at(c, r, a, sizeof a);
+        p += snprintf(out + p, n - (size_t)p, " [lr %05X %s]", r, a);
+        s = up;
+    }
+}
 void spu_ctx_report(spu_context* c, const char* why)
 {
     if (!c || !c->ls) return;

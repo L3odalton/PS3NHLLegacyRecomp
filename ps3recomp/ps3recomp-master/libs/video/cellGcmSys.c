@@ -122,6 +122,7 @@ static void gcm_set_current_display_buffer(u32 bufferId)
 
 /* Configuration */
 static CellGcmConfig s_config;
+static u32 s_cmd_size;   /* [NHL local patch] [LOWCALL]: the command ring is io 0 .. s_cmd_size */
 /* Offset pages (1MB) known to be LOCAL-memory-derived (set by
  * cellGcmAddressToOffset when the guest converts a localAddress-range EA). */
 static u8 s_local_offset_page[1024];
@@ -457,6 +458,7 @@ s32 cellGcmInit(u32 cmdSize, u32 ioSize, u32 ioAddress)
     s_config.localSize       = 256 * 1024 * 1024;  /* 256 MB */
     s_config.ioAddress       = ioAddress;
     s_config.ioSize          = ioSize;
+    s_cmd_size               = cmdSize;   /* [NHL local patch] [LOWCALL] */
     s_config.memoryFrequency = 650000000;   /* 650 MHz */
     s_config.coreFrequency   = 500000000;   /* 500 MHz */
 
@@ -1041,6 +1043,21 @@ void gcm_sema_store_seen(const void* be_word)
 /* [NHL local patch] [FIFO-BACK]: the last control transfers of the drain, dumped when a JUMP or CALL
  * lands far below `put` (laptop, 08.12.: get went to the ring start while put stood 1.8 MB above it,
  * and the drain then replayed old frames). from/to/put are IO offsets. */
+/* [NHL local patch] [LOWCALL] (build 81). Laptop 08.12. 14:42: the drain took CALL 0x00000002 from the
+ * 16-byte slot at io 0x299C90 (its neighbours CALL the command builder's chunks at io 0x80xxxx), ran
+ * through the empty words at io 0 into the ring start and replayed the ring up to put for the rest of
+ * the match. Nothing NHL builds lives below io 0x1000. GCM_LOWCALL_HOLD_MS=<ms> (0 = off): the drain
+ * stops on such a CALL and re-reads the slot on each pass, logs whether the slot changes (its writer
+ * was late) or skips the CALL after <ms> (its writer wrote it that way). [LOWCALL-PUT] names an SPU
+ * that PUTs such a slot, [SLOT-PUT] the first SPUs that PUT an ordinary CALL slot into the ring. */
+static u32 s_lowcall_off, s_lowcall_w;
+static unsigned long long s_lowcall_since;
+static unsigned gcm_lowcall_hold_ms(void)
+{
+    static long v = -1;
+    if (v < 0) { const char* e = getenv("GCM_LOWCALL_HOLD_MS"); v = e ? atol(e) : 0; if (v < 0) v = 0; }
+    return (unsigned)v;
+}
 static struct { u32 from, to, put; char kind; } s_xfer[48];
 static u32 s_xfer_n;
 static void gcm_xfer_note(char kind, u32 from, u32 to, u32 put)
@@ -1765,6 +1782,20 @@ void gcm_note_spu_put(u32 ea, u32 size)
     u32 room = 0;
     u32 io = gcm_ea2io_range(ea, &room);
     if (io == 0xFFFFFFFFu || size > room) return;   /* not in RSX-visible memory */
+    /* [NHL local patch] [LOWCALL-PUT] / [SLOT-PUT] (build 81): a PUT into the command ring that writes a
+     * CALL slot (16-byte aligned: CALL, then three NOP words), see [LOWCALL] above the walker. */
+    if (io < s_cmd_size && gcm_lowcall_hold_ms())
+        for (u32 o = (16u - (io & 15u)) & 15u; o + 16u <= size; o += 16u) {
+            const u32 w = vm_read32(ea + o);
+            if ((w & 0xE0000003u) != 2u || vm_read32(ea + o + 4) || vm_read32(ea + o + 8) || vm_read32(ea + o + 12)) continue;
+            const int low = (w & 0x1FFFFFFCu) < 0x1000u;
+            static int n_low = 0, n_ok = 0;
+            if (low ? n_low++ >= 24 : n_ok++ >= 6) continue;
+            extern void spu_dma_owner(char* out, size_t n);
+            char who[480]; spu_dma_owner(who, sizeof who);
+            fprintf(stderr, "[%s] PUT io %06X+0x%X writes CALL %08X at io %06X | %s\n",
+                    low ? "LOWCALL-PUT" : "SLOT-PUT", io, size, w, io + o, who);
+        }
 
     /* Coalesce with the previous block when an SPU emits one buffer in several
      * transfers -- otherwise only the last fragment is remembered and the
@@ -2202,6 +2233,12 @@ static void gcm_rsx_process_fifo_unlocked(void)
             break;
         }
         u32 w = vm_read32(ea);
+        if (s_lowcall_off && s_lowcall_off == s_fifo_getoff && w != s_lowcall_w) {   /* [NHL local patch] [LOWCALL] */
+            static int n = 0;
+            if (n++ < 24) fprintf(stderr, "[LOWCALL] slot io %06X changed %08X -> %08X after %llu ms\n",
+                                  s_fifo_getoff, s_lowcall_w, w, ps3_ms_now() - s_lowcall_since);
+            s_lowcall_off = 0;
+        }
         /* Only remember offsets BELOW put -- those are positions in the
          * ring the title is writing. A park in another region is where the
          * walker gave up, not how far it got through the ring. */
@@ -2358,6 +2395,26 @@ static void gcm_rsx_process_fifo_unlocked(void)
         }
         if ((w & 3) == 2) {                    /* CALL: offset | 2 */
             { u32 tgt = w & 0x1FFFFFFCu;
+              if (tgt < 0x1000u && gcm_lowcall_hold_ms()) {   /* [NHL local patch] [LOWCALL] */
+                  const unsigned long long now = ps3_ms_now();
+                  if (s_lowcall_off != s_fifo_getoff || s_lowcall_w != w) {
+                      static int n = 0;
+                      s_lowcall_off = s_fifo_getoff; s_lowcall_w = w; s_lowcall_since = now;
+                      if (n++ < 24) {
+                          fprintf(stderr, "[LOWCALL] #%d CALL %08X at io %06X, put %06X, lbl64 %08X: holding up to %u ms; words:",
+                                  n, w, s_fifo_getoff, put, vm_read32(GCM_LABEL_GUEST_BASE + 0x400), gcm_lowcall_hold_ms());
+                          for (int j = -8; j < 8; j++) { const u32 a = gcm_io2ea(s_fifo_getoff + (u32)(j * 4)); fprintf(stderr, " %08X", a ? vm_read32(a) : 0xDEADDEADu); }
+                          fprintf(stderr, "\n");
+                      }
+                  }
+                  if (now - s_lowcall_since < gcm_lowcall_hold_ms()) { why = "lowcall"; break; }
+                  { static int n = 0;
+                    if (n++ < 24) fprintf(stderr, "[LOWCALL] slot io %06X still %08X after %llu ms: CALL skipped\n",
+                                          s_fifo_getoff, w, now - s_lowcall_since); }
+                  s_lowcall_off = 0;
+                  s_fifo_getoff += 4;
+                  continue;
+              }
               if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("CALL", tgt, w); gcm_fifo_resync_why("unmapped-CALL", &s_fifo_getoff, put); break; }
               gcm_ftl("call", s_fifo_getoff, tgt, put);   /* #167 */
               gcm_xfer_note('C', s_fifo_getoff, tgt, put);
@@ -2869,6 +2926,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
       else selfjump_since = 0;
       if ((s_sema_parked_since && (long long)(GetTickCount64() - s_sema_parked_since) < park_ms) ||
           s_vsync_hold ||   /* [NHL local patch] a flip held for vsync is not a wedge */
+          (s_lowcall_off && s_lowcall_off == s_fifo_getoff) ||   /* [NHL local patch] [LOWCALL] hold, ends on its own */
           (self_jump && (long long)(GetTickCount64() - selfjump_since) < selfjump_ms)) {
           stuck = 0;
       } else if (s_fifo_getoff == last && s_fifo_getoff != put) {

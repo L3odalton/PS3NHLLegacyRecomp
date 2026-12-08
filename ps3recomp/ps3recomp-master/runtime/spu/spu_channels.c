@@ -311,6 +311,12 @@ static mfc_engine* mfc_for(spu_context* ctx)
     t_mfc_ctx = ctx; t_mfc_eng = e; t_mfc_gen = gen;
     return e;
 }
+/* [NHL local patch] [LOWCALL-PUT] (build 81): the SPU whose DMA this host thread is running. */
+void spu_dma_owner(char* out, size_t n)
+{
+    extern void spu_dma_owner_text(const spu_context* c, char* out, size_t n);
+    spu_dma_owner_text(t_mfc_ctx, out, n);
+}
 static mfc_engine* mfc_for_slow(spu_context* ctx)
 {
     AcquireSRWLockShared(&s_mfc_claim_lock);
