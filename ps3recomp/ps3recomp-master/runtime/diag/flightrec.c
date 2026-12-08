@@ -255,13 +255,9 @@ static uint32_t s_poll_frames;
 static uint64_t s_poll_change;      /* TSC of the last new frame */
 static int s_episode_snap, s_episode_written;
 
-static const char* volatile s_request;   /* reason handed over by frec_request */
-
 static void frec_poll(uint32_t frames)
 {
     if (!g_frec_on || s_init_state != 2) return;
-    { const char* rq = s_request;
-      if (rq) { s_request = NULL; frec_trigger(rq); } }
     const uint64_t now = __rdtsc();
     static double per_ms = 0; static uint64_t per_ms_at = 0;
     if (!per_ms || now - per_ms_at > (uint64_t)(per_ms * 10000.0)) { per_ms = frec_tsc_per_ms(); per_ms_at = now; }
@@ -321,13 +317,6 @@ void frec_trigger(const char* reason)
     ReleaseSRWLockExclusive(&s_out_lock);
 }
 
-void frec_request(const char* reason)
-{
-    if (!g_frec_on) return;
-    frec_init();
-    s_request = reason;
-}
-
 #else  /* !_WIN32: recording is Windows only for now */
 
 volatile int g_frec_on = 0;
@@ -337,7 +326,6 @@ void frec_add_slow(const char* what, const char* note,
 void frec_thread_name(const char* name) { (void)name; }
 void frec_present(void) {}
 void frec_trigger(const char* reason) { (void)reason; }
-void frec_request(const char* reason) { (void)reason; }
 
 #endif
 
