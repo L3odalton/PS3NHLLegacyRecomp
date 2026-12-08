@@ -44,6 +44,9 @@ void frec_present(void);
 /* Write the history now (e.g. the game reported a GPU failure). Uses the snapshot of a
  * stall in progress when there is one, since that one reaches further back. */
 void frec_trigger(const char* reason);
+/* Like frec_trigger, but the watcher thread takes the snapshot and writes the file (within
+ * ~10 ms), so the caller is not held up. For threads that must keep running, like the drain. */
+void frec_request(const char* reason);
 
 #ifdef __cplusplus
 }

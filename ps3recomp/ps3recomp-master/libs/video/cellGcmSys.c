@@ -2339,11 +2339,18 @@ static void gcm_rsx_process_fifo_unlocked(void)
               static int s_c0 = -1;
               if (s_c0 < 0) { const char* e = getenv("NHL_CALL0_WAIT"); s_c0 = (e && *e == '0') ? 0 : 1; }
               static u32 s_c0_at = 0xFFFFFFFFu; static unsigned long long s_c0_since = 0; static int s_c0_n = 0;
+              static int s_c0_dumped = 0;
               extern unsigned long long ps3_ms_now(void);
               if (s_c0 && tgt == 0) {
                   if (s_c0_at != s_fifo_getoff) {
-                      s_c0_at = s_fifo_getoff; s_c0_since = ps3_ms_now();
-                      frec_add("call0-wait", NULL, s_fifo_getoff, put, 0, 0, 0);
+                      s_c0_at = s_fifo_getoff; s_c0_since = ps3_ms_now(); s_c0_dumped = 0;
+                      frec_add("call0-wait", NULL, s_fifo_getoff, put, gcm_io2ea(s_fifo_getoff), 0, 0);
+                  } else if (!s_c0_dumped && ps3_ms_now() - s_c0_since >= 300) {
+                      /* a long wait: write the history now, while the SPU side of it is still in the rings */
+                      s_c0_dumped = 1;
+                      fprintf(stderr, "[CALL0] slot io=0x%08X (ea 0x%08X) still empty after 300 ms, put 0x%08X%c",
+                              s_fifo_getoff, gcm_io2ea(s_fifo_getoff), put, 10);
+                      frec_request("call0");
                   }
                   why = "call0-wait";
                   break;
@@ -2863,7 +2870,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
         if (sea) { u32 sw = vm_read32(sea);
           if (((sw & 0xE0000003u) == 0x20000000u && (sw & 0x1FFFFFFCu) == s_fifo_getoff) ||
               ((sw & 3u) == 1u && (sw & ~3u) == s_fifo_getoff))
-              self_jump = 1; } }
+              self_jump = 1;
+          /* [NHL local patch] an unfilled CALL slot the drain waits at (CALL 0, see the CALL case):
+           * the same "until it is patched" wait as a self-jump. Resyncing past it after 8 passes
+           * (~15 ms) dropped the rest of the frame, its fence with it (laptop 08.12. 22:06). */
+          if (sw == 0x00000002u) self_jump = 1; } }
       if (self_jump) { if (!selfjump_since) selfjump_since = GetTickCount64(); }
       else selfjump_since = 0;
       if ((s_sema_parked_since && (long long)(GetTickCount64() - s_sema_parked_since) < park_ms) ||
