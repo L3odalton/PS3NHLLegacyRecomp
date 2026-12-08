@@ -88,7 +88,9 @@ constexpr uint32_t ERR_CANCEL           = 0x8002A671u;
 constexpr uint32_t ERR_INVALID_DATA_ID  = 0x8002A673u;
 constexpr uint32_t ERR_NOT_CONNECTED    = 0x8002A6A0u;   /* any negative value; the game only tests the sign */
 
-constexpr int EV_END_OF_INITIAL_PRESENCE = 6;
+constexpr int EV_PRESENCE                = 1;    /* func_00A8F9C8: adds `from` to the game's friend table */
+constexpr int EV_END_OF_INITIAL_PRESENCE = 6;    /* func_00A8FFE0 sets its "presence complete" flags */
+constexpr int EV_FRIEND_REMOVED          = 10;   /* func_00A8F9C8: clears the friend's table entry */
 constexpr int EV_SEND_ATTACHMENT_RESULT  = 7;
 constexpr int EV_SEND_MESSAGE_RESULT     = 12;
 constexpr int EV_SEND_INVITATION_RESULT  = 13;   /* confirmed: func_008680F0 */
@@ -208,12 +210,15 @@ std::deque<Event> g_events;
 uint32_t g_handler, g_handler_arg;
 std::atomic<bool> g_panel_open{ false };
 
+void post_event(int32_t ev, uint32_t ret, const std::string& from, std::vector<uint8_t> data);
+
 void poll_once()
 {
     std::string f, in;
     const bool fok = http("GET", "/legacyconnected/np/friends?me=" + url_escape(g_me), "", &f);
     const bool iok = http("GET", "/legacyconnected/np/inbox?me=" + url_escape(g_me), "", &in);
-    std::lock_guard<std::mutex> l(g_mx);
+    std::vector<std::string> came, went;
+    std::unique_lock<std::mutex> l(g_mx);
     if (fok) {
         std::vector<std::string> names;
         for (auto& line : split(f, '\n')) {
@@ -223,6 +228,12 @@ void poll_once()
         }
         if (names != g_friends) {
             printf("[npinvite] friends online: %zu\n", names.size());
+            auto has = [](const std::vector<std::string>& v, const std::string& s) {
+                for (const auto& x : v) if (x == s) return true;
+                return false;
+            };
+            for (const auto& n : names) if (!has(g_friends, n)) came.push_back(n);
+            for (const auto& n : g_friends) if (!has(names, n)) went.push_back(n);
             g_friends = names;
         }
     }
@@ -246,6 +257,12 @@ void poll_once()
             printf("[npinvite] messages waiting: %zu\n", msgs.size());
         g_inbox = msgs;
     }
+    const bool told = g_handler != 0;   /* before registration, register_handler reports them all */
+    l.unlock();
+    if (!told) return;
+    /* the console reports a friend coming online or leaving as it happens */
+    for (const auto& n : came) { printf("[npinvite] %s is online\n", n.c_str()); post_event(EV_PRESENCE, 0, n, {}); }
+    for (const auto& n : went) { printf("[npinvite] %s left\n", n.c_str()); post_event(EV_FRIEND_REMOVED, 0, n, {}); }
 }
 
 void start_poller()
@@ -448,6 +465,8 @@ void get_friend_count(ppu_context* c)
     const uint32_t out = uint32_t(c->gpr[3]);
     if (!out) return ret(c, ERR_INVALID_ARGUMENT);
     std::lock_guard<std::mutex> l(g_mx);
+    static size_t said = size_t(-1);
+    if (g_friends.size() != said) { said = g_friends.size(); printf("[npinvite] GetFriendListEntryCount -> %zu\n", said); }
     g_friend_snap = g_friends;
     w32(out, uint32_t(g_friend_snap.size()));
     ret(c, 0);
@@ -568,13 +587,16 @@ void attachment_load(ppu_context* c)
 void register_handler(ppu_context* c)
 {
     start_poller();
+    std::vector<std::string> friends;
     {
         std::lock_guard<std::mutex> l(g_mx);
         g_handler = uint32_t(c->gpr[4]);
         g_handler_arg = uint32_t(c->gpr[5]);
+        friends = g_friends;
     }
-    printf("[npinvite] handler registered (opd 0x%08X)\n", unsigned(c->gpr[4]));
-    /* the console reports the friends' presence, then this */
+    printf("[npinvite] handler registered (opd 0x%08X), %zu friend(s) online\n", unsigned(c->gpr[4]), friends.size());
+    /* the console reports each friend's presence, then the end of it */
+    for (const auto& n : friends) post_event(EV_PRESENCE, 0, n, {});
     post_event(EV_END_OF_INITIAL_PRESENCE, 0, "", {});
     ret(c, 0);
 }
@@ -599,6 +621,7 @@ void get_event(ppu_context* c)
         e = g_events.front();
         g_events.pop_front();
     }
+    printf("[npinvite] GetEvent -> event %d%s%s\n", e.event, e.from.empty() ? "" : " from ", e.from.c_str());
     if (ev) w32(ev, uint32_t(e.event));
     write_user(from, e.from);
     const uint32_t room = size ? r32(size) : 0;
@@ -636,5 +659,6 @@ extern "C" void nhl_npinvite_register(void)
     ps3_hle_register_ctx(0xACB9EE8Eu, "sceNpBasicUnregisterHandler", unregister_handler);
     ps3_hle_register_ctx(0xE035F7D6u, "sceNpBasicGetEvent", get_event);
     ps3_hle_register_ctx(0x481CE0E8u, "sceNpBasicAbortGui", abort_gui);
+    start_poller();   /* the friends are known before the game registers its handler */
     printf("[npinvite] friends and invitations through %s:%u as \"%s\"\n", ip, kHttpPort, g_me.c_str());
 }
