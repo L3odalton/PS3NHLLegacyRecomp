@@ -37,6 +37,7 @@ extern uint8_t* vm_base;
  * head last, a reader that sees the new head sees the whole block (x86 keeps store order; the fence
  * keeps the compiler from reordering the two copies). g_gcm_ring_ea_lo/hi: cellGcmInit. */
 extern uint32_t g_gcm_ring_ea_lo, g_gcm_ring_ea_hi;
+void spu_gring_reject(const spu_context* c, uint32_t ea, uint32_t lsa, uint32_t size, uint32_t cmd);   /* spu_channels.c */
 static inline void mfc_put_copy(uint8_t* dst, const uint8_t* src, uint64_t ea, uint32_t size)
 {
     if (size > 16u && (uint32_t)ea >= g_gcm_ring_ea_lo && (uint32_t)ea < g_gcm_ring_ea_hi) {
@@ -542,8 +543,10 @@ static __declspec(noinline) int mfc_do_transfer_full(spu_context* spu, uint32_t 
                       (uint32_t)ea, size, lsa);
       } }
     /* Validate size */
-    if (size == 0 || size > MFC_MAX_DMA_SIZE)
+    if (size == 0 || size > MFC_MAX_DMA_SIZE) {
+        spu_gring_reject(spu, (uint32_t)ea, lsa, size, cmd);   /* [NHL build 89] */
         return -1;
+    }
 
     /* Mask LSA to local store range */
     lsa &= SPU_LS_MASK;
@@ -551,8 +554,10 @@ static __declspec(noinline) int mfc_do_transfer_full(spu_context* spu, uint32_t 
     /* Reject transfers that would overrun the 256 KB local store buffer (a real
      * SPU MFC requires the LS range to be valid; an out-of-range lsa+size here
      * would corrupt host heap past spu->ls). */
-    if ((uint64_t)lsa + (uint64_t)size > (uint64_t)SPU_LS_SIZE)
+    if ((uint64_t)lsa + (uint64_t)size > (uint64_t)SPU_LS_SIZE) {
+        spu_gring_reject(spu, (uint32_t)ea, lsa, size, cmd);   /* [NHL build 89] */
         return -1;
+    }
 
     /* Reject transfers whose main-memory range is not committed guest memory,
      * so a garbage EA (e.g. from an incomplete SPURS context) is a failed DMA
@@ -565,6 +570,7 @@ static __declspec(noinline) int mfc_do_transfer_full(spu_context* spu, uint32_t 
                     mfc_is_get(cmd) ? "GET" : "PUT", spu->image_id,
                     (uint32_t)spu->pc & SPU_LS_MASK, lsa, (uint32_t)ea, size,
                     (size <= 8 && ((uint32_t)ea & (size - 1))) ? " MISALIGNED" : "");
+        spu_gring_reject(spu, (uint32_t)ea, lsa, size, cmd);   /* [NHL build 89] */
         /* SPU_DMA_SKIP_DUMP=1: show the LS payload a skipped PUT was carrying.
          * A job that DMAs a small buffer to a garbage EA in a tight loop is
          * usually an SPU-side assert/print path, and the payload names the
@@ -972,6 +978,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                             " cmd=0x%X lsa=0x%05X ea=0x%08X size=%u\n",
                     spu->image_id, (uint32_t)spu->pc & SPU_LS_MASK, cmd,
                     lsa, (uint32_t)ea, size);
+        spu_gring_reject(spu, (uint32_t)ea, lsa, size, cmd);   /* [NHL build 89] */
         return 0;
     }
     lsa &= SPU_LS_MASK;

@@ -2182,9 +2182,16 @@ void spu_lockguard_check(spu_context* ctx, uint32_t ea, const uint8_t* src, uint
  *    If it differs the job's code is gone from LS: log it and copy the image back before the lifted
  *    job runs, as a reload by the job manager would. (The job's own data beyond the code may differ
  *    legitimately -- jobs write into their image -- so only the entry block decides.) */
-#define SPU_GRING 64
+/* Build 89: the ring also keeps the first 48 bytes of every small GET (<= 0x80, job descriptors)
+ * and, for a job entry, r3 and the 48 bytes at r3 (its parameter block), and it records DMAs the
+ * MFC rejected. Build 88 showed (18:27) the bad 01F63000 calls get other inputs (GETs of 0x30 and
+ * 0x690 bytes instead of the 0xC70-byte item list at LS 0x1E180); the full ring at the first bad
+ * call names the descriptor the job manager read and whether guest memory still holds it. */
+#define SPU_GRING 256
+#define SPU_GRING_DATA 48
 #define SPU_PRISTINE_MAX 4096
-typedef struct { uint32_t ea, lsa, size, pc, ms; uint32_t kind; } spu_gring_ent;   /* kind: 0 GET, 1 ENTER, 2 REPAIR */
+typedef struct { uint32_t ea, lsa, size, pc, ms, kind, aux, ndata; uint8_t data[SPU_GRING_DATA]; } spu_gring_ent;
+enum { GR_GET = 0, GR_ENTER = 1, GR_REPAIR = 2, GR_REJECT = 3 };
 static spu_gring_ent s_gring[8][SPU_GRING];
 static volatile uint32_t s_gring_n[8];
 static uint8_t* volatile s_code_pristine[SPU_PRISTINE_MAX];
@@ -2195,7 +2202,8 @@ static inline int spu_gring_idx(const spu_context* c)
     const uint32_t i = c->spu_id - 0x2000u;
     return i < 8u ? (int)i : -1;
 }
-static void spu_gring_note(const spu_context* c, uint32_t kind, uint32_t ea, uint32_t lsa, uint32_t size)
+static void spu_gring_note_data(const spu_context* c, uint32_t kind, uint32_t ea, uint32_t lsa, uint32_t size,
+                                uint32_t aux, const uint8_t* data, uint32_t ndata)
 {
     const int k = spu_gring_idx(c);
     if (k < 0) return;
@@ -2203,15 +2211,62 @@ static void spu_gring_note(const spu_context* c, uint32_t kind, uint32_t ea, uin
     const uint32_t n = s_gring_n[k];
     spu_gring_ent* e = &s_gring[k][n % SPU_GRING];
     e->ea = ea; e->lsa = lsa; e->size = size; e->pc = (uint32_t)c->pc & SPU_LS_MASK;
-    e->ms = (uint32_t)ps3_ms_now(); e->kind = kind;
+    e->ms = (uint32_t)ps3_ms_now(); e->kind = kind; e->aux = aux;
+    if (ndata > SPU_GRING_DATA) ndata = SPU_GRING_DATA;
+    e->ndata = data ? ndata : 0u;
+    if (data && ndata) memcpy(e->data, data, ndata);
     s_gring_n[k] = n + 1;
+}
+static void spu_gring_note(const spu_context* c, uint32_t kind, uint32_t ea, uint32_t lsa, uint32_t size)
+{
+    spu_gring_note_data(c, kind, ea, lsa, size, 0u, 0, 0u);
+}
+/* A DMA the MFC refused (malformed, LS overrun, EA not committed): silent after the first few logs. */
+void spu_gring_reject(const spu_context* c, uint32_t ea, uint32_t lsa, uint32_t size, uint32_t cmd)
+{
+    spu_gring_note_data(c, GR_REJECT, ea, lsa, size, cmd, 0, 0u);
+    if (size) { static volatile long s_n = 0; const long n = InterlockedIncrement(&s_n);
+        if (n <= 16)
+            fprintf(stderr, "[mfc-reject] #%ld spu=0x%X cmd=0x%X lsa=0x%05X ea=0x%08X size=0x%X refused\n",
+                    n, (unsigned)c->spu_id, cmd, lsa, ea, size); }
+}
+static const char* const s_gring_kn[4] = { "GET", "ENTER", "REPAIR", "REJECT" };
+/* Every ring entry, newest first (at most `max`), with the saved bytes and, for a GET, the bytes
+ * guest memory holds at that EA now. */
+void spu_gring_dump(const spu_context* c, uint32_t max, const char* tag)
+{
+    const int k = spu_gring_idx(c);
+    if (k < 0) return;
+    const uint32_t n = s_gring_n[k], m = n < SPU_GRING ? n : SPU_GRING;
+    fprintf(stderr, "[%s] full ring spu=0x%X, %u entries, newest first:\n", tag, (unsigned)c->spu_id, n);
+    for (uint32_t j = 0; j < m && j < max; j++) {
+        const spu_gring_ent* e = &s_gring[k][(n - 1 - j) % SPU_GRING];
+        fprintf(stderr, "[%s]  -%u %s ea=0x%08X lsa=0x%05X sz=0x%X pc=0x%05X t=%u", tag, j,
+                s_gring_kn[e->kind & 3], e->ea, e->lsa, e->size, e->pc, e->ms);
+        if (e->kind == GR_ENTER || e->kind == GR_REJECT) fprintf(stderr, " %s=0x%08X", e->kind == GR_ENTER ? "r3" : "cmd", e->aux);
+        if (e->ndata) {
+            fprintf(stderr, " data:");
+            for (uint32_t o = 0; o + 4 <= e->ndata; o += 4)
+                fprintf(stderr, " %02X%02X%02X%02X", e->data[o], e->data[o + 1], e->data[o + 2], e->data[o + 3]);
+            if (e->kind == GR_GET && vm_base && mfc_ea_range_committed(e->ea, e->ndata)) {
+                const uint8_t* g = vm_base + e->ea;
+                if (memcmp(g, e->data, e->ndata) == 0) fprintf(stderr, " | memory now: same");
+                else {
+                    fprintf(stderr, " | memory now:");
+                    for (uint32_t o = 0; o + 4 <= e->ndata; o += 4)
+                        fprintf(stderr, " %02X%02X%02X%02X", g[o], g[o + 1], g[o + 2], g[o + 3]);
+                }
+            }
+        }
+        fprintf(stderr, "\n");
+    }
 }
 /* Newest first: up to 8 ring entries that touch [lo, hi), then the 4 newest of any kind. */
 void spu_gring_report(const spu_context* c, uint32_t lo, uint32_t hi, const char* tag)
 {
     const int k = spu_gring_idx(c);
     if (k < 0) return;
-    static const char* const kn[3] = { "GET", "ENTER", "REPAIR" };
+    const char* const* kn = s_gring_kn;
     const uint32_t n = s_gring_n[k], m = n < SPU_GRING ? n : SPU_GRING;
     int shown = 0;
     fprintf(stderr, "[%s]   ring spu=0x%X (%u entries) touching LS 0x%05X..0x%05X:", tag,
@@ -2221,7 +2276,7 @@ void spu_gring_report(const spu_context* c, uint32_t lo, uint32_t hi, const char
         const uint32_t end = e->lsa + (e->size ? e->size : 1u);
         if (e->lsa < hi && end > lo) {
             fprintf(stderr, " [-%u %s ea=0x%08X lsa=0x%05X sz=0x%X pc=0x%05X t=%u]", j,
-                    kn[e->kind % 3], e->ea, e->lsa, e->size, e->pc, e->ms);
+                    kn[e->kind & 3], e->ea, e->lsa, e->size, e->pc, e->ms);
             shown++;
         }
     }
@@ -2230,7 +2285,7 @@ void spu_gring_report(const spu_context* c, uint32_t lo, uint32_t hi, const char
     for (uint32_t j = 0; j < m && j < 4; j++) {
         const spu_gring_ent* e = &s_gring[k][(n - 1 - j) % SPU_GRING];
         fprintf(stderr, " [-%u %s ea=0x%08X lsa=0x%05X sz=0x%X pc=0x%05X t=%u]", j,
-                kn[e->kind % 3], e->ea, e->lsa, e->size, e->pc, e->ms);
+                kn[e->kind & 3], e->ea, e->lsa, e->size, e->pc, e->ms);
     }
     fprintf(stderr, "\n");
 }
@@ -2277,7 +2332,9 @@ static void spu_code_check_entry(spu_context* ctx, int slot)
     const uint8_t* p = s_code_pristine[img];
     const uint32_t lsa = ctx->resident_code[slot].lsa & SPU_LS_MASK, span = ctx->resident_code[slot].size;
     const uint32_t ea = ctx->resident_code[slot].source_ea;
-    spu_gring_note(ctx, 1, ea, lsa, 0);
+    { const uint32_t r3 = ctx->gpr[3]._u32[0], a = r3 & (SPU_LS_MASK & ~15u);
+      spu_gring_note_data(ctx, GR_ENTER, ea, lsa, 0u, r3, a + SPU_GRING_DATA <= SPU_LS_SIZE ? ctx->ls + a : 0,
+                          SPU_GRING_DATA); }
     if (!p || span != s_code_pristine_size[img] || lsa + span > SPU_LS_SIZE || span < 0x40u) return;
     const uint32_t off = 0x30u, len = span - off < 0x80u ? span - off : 0x80u;
     if (memcmp(ctx->ls + lsa + off, p + off, len) == 0) return;
@@ -2303,7 +2360,7 @@ static void spu_code_check_entry(spu_context* ctx, int slot)
     }
     if (!restore) return;
     memcpy(ctx->ls + lsa, p, span);
-    spu_gring_note(ctx, 2, ea, lsa, span);
+    spu_gring_note(ctx, GR_REPAIR, ea, lsa, span);
 }
 
 /* [JOBLOOP] hooks in job 01F63000 (tools/nhl_hooks.py). 0x218C: the item loop's setup, r93 = first
@@ -2334,6 +2391,7 @@ uint32_t spu_jobloop_bad(spu_context* ctx)
                 spu_ls_read32(ctx, p), spu_ls_read32(ctx, p + 4), spu_ls_read32(ctx, p + 8),
                 spu_ls_read32(ctx, p + 12), code);
         spu_gring_report(ctx, p, p + 16u, "JOBLOOP");
+        if (n <= 2) spu_gring_dump(ctx, 160u, "JOBLOOP");
         fflush(stderr);
     }
     return 0;
@@ -2342,7 +2400,7 @@ uint32_t spu_jobloop_bad(spu_context* ctx)
 void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint32_t size)
 {
     uint32_t lsa = (uint32_t)(ls - ctx->ls);
-    spu_gring_note(ctx, 0, ea, lsa, size);
+    spu_gring_note_data(ctx, GR_GET, ea, lsa, size, 0u, size <= 0x80u ? ls : 0, size);
     { extern int g_tl_on; extern void spu_coh_note_code(spu_context*, uint32_t, uint32_t);   /* #278 */
       if (__builtin_expect(g_tl_on, 0) && ea >= 0x01B00000u && ea < 0x020E0000u) spu_coh_note_code(ctx, ea, lsa); }
     spu_ovl_dump(ctx, ea, lsa, ls, size);
