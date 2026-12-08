@@ -106,8 +106,8 @@ static int enabled(void)
         if (s_on) {
             Layout l;   /* the captured layout has to pass the description check */
             const int ok = parse_desc(k_desc, 3, &l) && l.stride == 12 && l.pos == 0 && l.nrm == 6 && l.tan == 9;
-            fprintf(stderr, "[EDGE-NATIVE] on, index check (build 73)%s\n", ok ? "" : " (layout self-check FAILED)");
-        }
+            fprintf(stderr, "[EDGE-NATIVE] on, index check (build 74)%s\n", ok ? "" : " (layout self-check FAILED)");
+        } else fprintf(stderr, "[EDGE-NATIVE] off, index check (build 74)\n");
     }
     return s_on;
 }
@@ -196,6 +196,21 @@ static void check_list(State* s, const void* c, const uint8_t* ls, unsigned stag
                 rd32(ls + 0xDEE0), rd32(ls + 0xDEF0), rd32(ls + 0xDF00), rd32(ls + 0xDF10), rd32(ls + 0xDF20));
 }
 
+/* [EDGE-CHECK] A native write that ends above the scratch limit the lifted index decode tests against
+ * (ctx+0x17C) or above the job's stack pointer. Report only. */
+static long s_check_range;
+static void check_range(const void* c, const uint8_t* ls, uint32_t ctx, const char* what, uint32_t lsa, uint32_t bytes)
+{
+    const uint32_t limit = rd32(ls + ctx + 0x17C), sp = reg(c, 1) & LS_MASK, end = (lsa & LS_MASK) + bytes;
+    if (end <= limit && end <= sp && lsa >= 0x4000) return;
+    const long n = __atomic_fetch_add(&s_check_range, 1, __ATOMIC_RELAXED);
+    if (n >= 48 && n % 2000) return;
+    const uint8_t* cfg = ls + ctx;
+    fprintf(stderr, "[EDGE-CHECK] range #%ld %s %05X..%05X limit %05X sp %05X | cfg %08X %08X %08X %08X | ctx %05X list %05X free %05X vtx_in %05X pos %05X\n",
+            n, what, lsa, end, limit, sp, rd32(cfg), rd32(cfg + 4), rd32(cfg + 8), rd32(cfg + 12), ctx,
+            rd32(ls + ctx + C_INDEXES), rd32(ls + ctx + C_FREE), rd32(ls + ctx + C_VTX_IN), rd32(ls + ctx + C_POS));
+}
+
 /* func 0xA048: r3 ctx, r4 vertexes, r5 fixed offsets, r6/r7 secondary stream. r82 = record (caller). */
 static int stage_decompress(const void* c, uint8_t* ls, int prog2)
 {
@@ -203,8 +218,6 @@ static int stage_decompress(const void* c, uint8_t* ls, int prog2)
     const uint32_t ctx = reg(c, 3) & LS_MASK, rec = reg(c, 82) & LS_MASK;
     const uint8_t* cfg = ls + ctx;
     s->active = 0;
-    s->prev_out = s->out; s->prev_bytes = s->bytes; s->prev_cfg = s->cfg0; s->out = s->bytes = 0;
-    s->seg++; s->mode = 9; s->pal_count = 0; s->pal_lsa = s->wgt_lsa = 0; s->flag85 = reg(c, 85);
     const unsigned tables = cfg[0] & 15;   /* uniform tables = attributes in the stream */
     if ((cfg[0] != 0x83 && cfg[0] != 0x81) || cfg[2] != 0xFF || cfg[3] != 0 || cfg[4] > (tables == 3) || cfg[5] != 0xFF || cfg[7] != 0)
         return fall_back(cfg, "config");
@@ -324,6 +337,7 @@ static int stage_skin(const void* c, uint8_t* ls)
         s->capacity = (nv + 1023) & ~1023u;
         s->packed = packed = (uint32_t*)malloc(s->capacity * 8);
     }
+    check_range(c, ls, ctx, "skin table", rd32(ls + ctx + C_POS), nv * 16);
     load_palette(s, ls + pal, count);
     for (unsigned v = 0; v < nv; v++, in += L.stride, w += 8) {
         __m256 f = _mm256_broadcast_ss(&s_weight[w[0]]);
@@ -366,6 +380,7 @@ static int stage_compress(const void* c, uint8_t* ls)
     const uint32_t out = rd32(ls + ctx + C_FREE);
     const uint8_t* tab = ls + (rd32(ls + ctx + C_POS) & LS_MASK);
     uint8_t* o = ls + (out & LS_MASK);
+    check_range(c, ls, ctx, "compress out", out, nv * stride);
     if (outfmt) {
         const uint32_t* packed = s->packed;
         for (unsigned v = 0; v < nv; v++, o += 20, tab += 16, packed += 2) {
@@ -497,21 +512,26 @@ static int stage_cull(void* c, uint8_t* ls)
     return 1;
 }
 
-/* From the lifted stage functions. c = spu_context (GPRs first). Nonzero: stage done, return. */
+/* From the lifted stage functions. c = spu_context (GPRs first). Nonzero: stage done, return.
+ * The [EDGE-CHECK] bookkeeping runs with the native path off too, so both can be compared. */
 int nhl_edge_native(void* c, uint8_t* ls, unsigned stage)
 {
-    if (!enabled()) return 0;
+    const int on = enabled();
+    State* s = state();
     switch (stage & 0xFF) {
-    case 3: return stage_decompress(c, ls, (stage & EDGE_PROG2) != 0);
-    case 4: return stage_skin(c, ls);
-    case 6: state()->mode = reg(c, 4); check_list(state(), c, ls, stage); return stage_cull(c, ls);
+    case 3:
+        s->active = 0;
+        s->prev_out = s->out; s->prev_bytes = s->bytes; s->prev_cfg = s->cfg0; s->out = s->bytes = 0;
+        s->seg++; s->mode = 9; s->pal_count = 0; s->pal_lsa = s->wgt_lsa = 0; s->flag85 = reg(c, 85);
+        return on ? stage_decompress(c, ls, (stage & EDGE_PROG2) != 0) : 0;
+    case 4: return on ? stage_skin(c, ls) : 0;
+    case 6: s->mode = reg(c, 4); check_list(s, c, ls, stage); return on ? stage_cull(c, ls) : 0;
     case 9: {
-        State* s = state();
         const uint32_t ctx = reg(c, 3) & LS_MASK;
         check_list(s, c, ls, stage);
         s->out = rd32(ls + ctx + C_FREE); s->cfg0 = rd32(ls + ctx);
         s->bytes = ((unsigned)ls[ctx + 8] << 8 | ls[ctx + 9]) * (ls[ctx + 4] ? 20u : 12u);
-        return stage_compress(c, ls);
+        return on ? stage_compress(c, ls) : 0;
     }
     default: return 0;
     }
