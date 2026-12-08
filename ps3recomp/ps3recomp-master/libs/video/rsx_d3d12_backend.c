@@ -2827,7 +2827,14 @@ static int rs_overlap(void) { return t_rs_worker && (rs_mode() & 4); }
 
 static void move_to_next_frame(void)
 {
-    u64 current_fence = s_d3d.fence_values[s_d3d.frame_index];
+    /* Always a value nothing has signalled yet. wait_for_gpu() bumps and signals
+     * fence_values[fi] itself, so after one the old value here was already complete and this
+     * Signal marked nothing: the frame just submitted was not tracked. A batch that does not
+     * present keeps the back-buffer index, and the wait below (meant to cover exactly that
+     * list) returned at once. With the GPU overlap the next frame then reset the same command
+     * allocator under the running list (device hung; DRED of run game_20261208_105101: a
+     * 4080-record batch-full flush at op 4086 of a list re-recorded with 1166 ops). */
+    u64 current_fence = ++s_d3d.fence_values[s_d3d.frame_index];
     s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, current_fence);
 
     s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
