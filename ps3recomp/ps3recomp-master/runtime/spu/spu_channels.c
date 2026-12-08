@@ -2696,6 +2696,66 @@ static int spu_smc_microstep(spu_context* ctx)
     return 0;
 }
 
+/* [NHL local patch] [JOBRET] Laptop freeze 08.12. (11:55, 15:07): a job of EA's job manager
+ * (image 1, program 01E80B00 at LS 0x80) branched to LS 0 with pc and lr both 0. LS 0 holds
+ * data, so this is a fault, not a way back to the kernel. The LS-0 rule below then halted the
+ * whole SPU, kernel included; the job never completed and the main thread waited for it
+ * forever. The kernel enters every job from 0x3FA80 with lr = 0x3FF98 (its job-return path)
+ * after 0x3FA68 has set r121 = 64, r122 = 0xE00, r124 = 0x3F000. 0x3FF98 only needs the
+ * kernel's own registers (r100 r107 r108 r110 r121-r124) and resets sp itself. So: keep those
+ * registers at job entry, and on the fault restore them and continue at 0x3FF98, as if the
+ * job had returned. That job's output is lost (one frame's worth); the game keeps running.
+ * NHL_JOBRET=0 restores the old halt. */
+#define JOBRET_RET_LS 0x3FF98u
+static const int s_jobret_regs[] = { 100, 107, 108, 110, 121, 122, 123, 124 };
+#define JOBRET_NREG ((int)(sizeof s_jobret_regs / sizeof s_jobret_regs[0]))
+static struct { const spu_context* ctx; int valid; u128 r[JOBRET_NREG]; } s_jobret[16];
+static SRWLOCK s_jobret_lock = SRWLOCK_INIT;
+static int jobret_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("NHL_JOBRET"); on = !(e && *e == '0'); }
+    return on;
+}
+static void jobret_note_entry(const spu_context* ctx)
+{
+    if (ctx->image_id != 1 || ctx->policy_mode || !jobret_on()) return;
+    const uint32_t pc = ctx->pc & SPU_LS_MASK;
+    if (ctx->gpr[0]._u32[0] != JOBRET_RET_LS || pc < 0x80u || pc >= 0x3F000u) return;
+    if (ctx->gpr[121]._u32[0] != 64u || ctx->gpr[122]._u32[0] != 0xE00u || ctx->gpr[124]._u32[0] != 0x3F000u) return;
+    AcquireSRWLockExclusive(&s_jobret_lock);
+    int slot = -1;
+    for (int i = 0; i < 16; i++) if (s_jobret[i].ctx == ctx) { slot = i; break; }
+    if (slot < 0) for (int i = 0; i < 16; i++) if (!s_jobret[i].ctx) { slot = i; s_jobret[i].ctx = ctx; break; }
+    if (slot >= 0) {
+        for (int k = 0; k < JOBRET_NREG; k++) s_jobret[slot].r[k] = ctx->gpr[s_jobret_regs[k]];
+        s_jobret[slot].valid = 1;
+    }
+    ReleaseSRWLockExclusive(&s_jobret_lock);
+    { static volatile LONG armed = 0;
+      if (slot >= 0 && !InterlockedExchange(&armed, 1))
+          fprintf(stderr, "[JOBRET] armed: first job entry seen (pc 0x%05X, kernel regs kept)\n", pc); }
+}
+/* 1 = the fault was turned into a job return (ctx->pc set to 0x3FF98). */
+static int jobret_rescue(spu_context* ctx)
+{
+    if (ctx->image_id != 1 || !jobret_on()) return 0;
+    int done = 0;
+    AcquireSRWLockExclusive(&s_jobret_lock);
+    for (int i = 0; i < 16; i++) {
+        if (s_jobret[i].ctx != ctx || !s_jobret[i].valid) continue;
+        for (int k = 0; k < JOBRET_NREG; k++) ctx->gpr[s_jobret_regs[k]] = s_jobret[i].r[k];
+        s_jobret[i].valid = 0;   /* one rescue per job entry */
+        done = 1;
+        break;
+    }
+    ReleaseSRWLockExclusive(&s_jobret_lock);
+    if (!done) return 0;
+    ctx->gpr[0]._u32[0] = JOBRET_RET_LS;
+    ctx->pc = JOBRET_RET_LS;
+    return 1;
+}
+
 void spu_indirect_branch(spu_context* ctx)
 {
     /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
@@ -2704,6 +2764,7 @@ void spu_indirect_branch(spu_context* ctx)
      * and falls into branch-to-0. All lifted funcs live below SPU_LS_SIZE, so
      * masking is a no-op for already-valid targets. */
     ctx->pc &= SPU_LS_MASK;
+    jobret_note_entry(ctx);   /* [NHL local patch] [JOBRET] */
     /* Interrupt-return register restore (see spu_drain.c spu_irq_regs_save):
      * the WWS handler's save/restore shim lives at unlifted top-of-LS, so we
      * enforce the preserve-all-registers hardware contract here -- the first
@@ -3229,6 +3290,18 @@ void spu_indirect_branch(spu_context* ctx)
      * The initial entry is called directly, not through here, so any arrival at
      * LS 0 in this path is a re-entry. Treat it as job end. */
     if (!ctx->policy_mode && ctx->pc == 0 && ctx->image_id > 0) {
+        { extern void spu_ctx_report(spu_context*, const char*);   /* [NHL local patch] [JOBRET] */
+          static int _j = 0;
+          const uint32_t lr = ctx->gpr[0]._u32[0], sp = ctx->gpr[1]._u32[0];
+          if (_j < 8) spu_ctx_report(ctx, "branch to LS 0 (before JOBRET)");
+          if (jobret_rescue(ctx)) {
+              if (_j++ < 24) fprintf(stderr, "[JOBRET] img=%d job branched to LS 0 (lr 0x%05X sp 0x%05X): "
+                                     "kernel registers restored, job ended via 0x%05X\n",
+                                     ctx->image_id, lr & SPU_LS_MASK, sp & SPU_LS_MASK, JOBRET_RET_LS);
+              fflush(stderr);
+              spu_indirect_branch(ctx);
+              return;
+          } }
         static int _n = 0;
         if (_n++ < 8) {
             fprintf(stderr, "[spurs-job] img=%d returned to the job manager "
