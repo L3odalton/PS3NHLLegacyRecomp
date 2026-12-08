@@ -136,7 +136,9 @@ std::string check_sfo(const std::vector<uint8_t>& sfo, std::string* info)
     if (id != kTitleId && id != kTitleIdEu)   // #344: the European disc too
         return "This is " + (kv["TITLE"].empty() ? id : kv["TITLE"] + " (" + id + ")") +
                ". The port needs NHL Legacy Edition, US disc " + kTitleId + " or European disc " + kTitleIdEu + ".";
-    if (info) *info = kv["TITLE"] + " (" + id + (id == kTitleIdEu ? ", Europe" : "") + "), disc version " + kv["VERSION"];
+    // APP_VER is the game's version (01.00 on the disc, the update makes it 01.01); VERSION is only the
+    // disc release's number and reads 01.01 on the European disc, which looked like the update was in.
+    if (info) *info = kv["TITLE"] + " (" + id + (id == kTitleIdEu ? ", Europe" : "") + "), game version " + kv["APP_VER"];
     return "";
 }
 
