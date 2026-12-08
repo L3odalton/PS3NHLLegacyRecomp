@@ -2326,42 +2326,28 @@ static void gcm_rsx_process_fifo_unlocked(void)
         }
         if ((w & 3) == 2) {                    /* CALL: offset | 2 */
             { u32 tgt = w & 0x1FFFFFFCu;
-              /* [NHL local patch] An unfilled CALL slot. NHL's frame is a row of CALL slots in the
-               * ring, each filled by an SPU job with the address of the command block it built; until
-               * then the slot holds CALL 0. A drain that gets there first took CALL 0, ran the ring
-               * again from io 0 and looped over the old frames from then on: the stale label values
-               * it wrote back kept the SPU side from ever finishing, the render thread waited on its
-               * fence and the game hung with garbage on screen (laptop, flight recorder 08.12.
-               * 21:54: slot io 0x1F5930, put already 0x24B758 past it). The RSX on hardware runs well
-               * behind the SPUs, so it never meets a slot in that state; here a slow machine lets the
-               * drain catch up with the jobs. Wait at the slot, as the hardware effectively does:
-               * stop this pass, read the word again on the next. NHL_CALL0_WAIT=0 = old behaviour. */
+              /* [NHL local patch] CALL 0 is an empty call. NHL's frame is a row of CALL slots in the
+               * ring; an unfilled slot holds a JUMP to itself (the walker parks there, see the
+               * self-jump rule below). Each SPU job (program 0x01DB3300, LS 0x4D68) writes into its
+               * slot the CALL to the command block it built, or, when its object has nothing to draw,
+               * the word 0x00000002: CALL io 0. On hardware that returns at once, so io 0 holds a RET
+               * there (libgcm keeps the start of the IO region out of the command buffer). Here the
+               * ring itself starts at io 0, and following the CALL ran the ring again from its start:
+               * old frames in a loop, garbage on screen, the render thread's fence never written
+               * (laptop 08.12. 21:54). Waiting at the slot instead (Build 97/98) waited for good: the
+               * word is final (laptop 22:12, the job wrote it 6 us after it started, 1 of 438 slot
+               * writes in 8 s). So treat it as the empty call it is: go on with the next word.
+               * NHL_CALL0=follow = the old behaviour (follow the CALL to io 0). */
               static int s_c0 = -1;
-              if (s_c0 < 0) { const char* e = getenv("NHL_CALL0_WAIT"); s_c0 = (e && *e == '0') ? 0 : 1; }
-              static u32 s_c0_at = 0xFFFFFFFFu; static unsigned long long s_c0_since = 0; static int s_c0_n = 0;
-              static int s_c0_dumped = 0;
-              extern unsigned long long ps3_ms_now(void);
+              if (s_c0 < 0) { const char* e = getenv("NHL_CALL0"); s_c0 = (e && !strcmp(e, "follow")) ? 0 : 1; }
               if (s_c0 && tgt == 0) {
-                  if (s_c0_at != s_fifo_getoff) {
-                      s_c0_at = s_fifo_getoff; s_c0_since = ps3_ms_now(); s_c0_dumped = 0;
-                      frec_add("call0-wait", NULL, s_fifo_getoff, put, gcm_io2ea(s_fifo_getoff), 0, 0);
-                  } else if (!s_c0_dumped && ps3_ms_now() - s_c0_since >= 300) {
-                      /* a long wait: write the history now, while the SPU side of it is still in the rings */
-                      s_c0_dumped = 1;
-                      fprintf(stderr, "[CALL0] slot io=0x%08X (ea 0x%08X) still empty after 300 ms, put 0x%08X%c",
-                              s_fifo_getoff, gcm_io2ea(s_fifo_getoff), put, 10);
-                      frec_request("call0");
-                  }
-                  why = "call0-wait";
-                  break;
-              }
-              if (s_c0_at == s_fifo_getoff) {   /* the slot we waited at has been filled */
-                  const unsigned long long ms = ps3_ms_now() - s_c0_since;
-                  frec_add("call0-filled", NULL, s_fifo_getoff, tgt, (u32)ms, 0, 0);
-                  if (s_c0_n++ < 20 || ms >= 100)
-                      fprintf(stderr, "[CALL0] slot io=0x%08X filled after %llu ms (-> 0x%08X, put 0x%08X)%c",
-                              s_fifo_getoff, ms, tgt, put, 10);
-                  s_c0_at = 0xFFFFFFFFu;
+                  static int s_c0_n = 0;
+                  frec_add("call0-skip", NULL, s_fifo_getoff, put, 0, 0, 0);
+                  if (s_c0_n++ < 20)
+                      fprintf(stderr, "[CALL0] empty call at io=0x%08X skipped (put 0x%08X)%c",
+                              s_fifo_getoff, put, 10);
+                  s_fifo_getoff += 4;
+                  continue;
               }
               if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("CALL", tgt, w); gcm_fifo_resync_why("unmapped-CALL", &s_fifo_getoff, put); break; }
               gcm_ftl("call", s_fifo_getoff, tgt, put);   /* #167 */
@@ -2870,11 +2856,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
         if (sea) { u32 sw = vm_read32(sea);
           if (((sw & 0xE0000003u) == 0x20000000u && (sw & 0x1FFFFFFCu) == s_fifo_getoff) ||
               ((sw & 3u) == 1u && (sw & ~3u) == s_fifo_getoff))
-              self_jump = 1;
-          /* [NHL local patch] an unfilled CALL slot the drain waits at (CALL 0, see the CALL case):
-           * the same "until it is patched" wait as a self-jump. Resyncing past it after 8 passes
-           * (~15 ms) dropped the rest of the frame, its fence with it (laptop 08.12. 22:06). */
-          if (sw == 0x00000002u) self_jump = 1; } }
+              self_jump = 1; } }
       if (self_jump) { if (!selfjump_since) selfjump_since = GetTickCount64(); }
       else selfjump_since = 0;
       if ((s_sema_parked_since && (long long)(GetTickCount64() - s_sema_parked_since) < park_ms) ||
