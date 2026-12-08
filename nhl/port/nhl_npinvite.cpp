@@ -374,6 +374,32 @@ void text(int x, int y, const std::string& s, HFONT f, COLORREF c)
     TextOutW(g_dc, x, y, w, n > 0 ? n - 1 : 0);
 }
 
+/* A PS3 face button the way the game draws its prompts: a light disc with the
+ * symbol in it. Returns the x where the label text starts. */
+int pad_button(int x, int y_mid, bool cross)
+{
+    const int r = 12;
+    HBRUSH disc = CreateSolidBrush(RGB(225, 228, 232));
+    HGDIOBJ old_brush = SelectObject(g_dc, disc);
+    HGDIOBJ old_pen = SelectObject(g_dc, GetStockObject(NULL_PEN));
+    Ellipse(g_dc, x, y_mid - r, x + 2 * r + 1, y_mid + r + 1);
+    HPEN sym = CreatePen(PS_SOLID, 3, RGB(40, 44, 52));
+    SelectObject(g_dc, sym);
+    const int cx = x + r, s = 6;
+    if (cross) {
+        MoveToEx(g_dc, cx - s, y_mid - s, nullptr); LineTo(g_dc, cx + s, y_mid + s);
+        MoveToEx(g_dc, cx + s, y_mid - s, nullptr); LineTo(g_dc, cx - s, y_mid + s);
+    } else {
+        SelectObject(g_dc, GetStockObject(NULL_BRUSH));
+        Ellipse(g_dc, cx - s - 1, y_mid - s - 1, cx + s + 2, y_mid + s + 2);
+    }
+    SelectObject(g_dc, old_pen);
+    SelectObject(g_dc, old_brush);
+    DeleteObject(sym);
+    DeleteObject(disc);
+    return x + 2 * r + 10;
+}
+
 void panel_draw(const std::vector<Msg>& m, int sel)
 {
     static int flip;
@@ -394,7 +420,13 @@ void panel_draw(const std::vector<Msg>& m, int sel)
             text(60, y + 52, m[size_t(i)].subject.empty() ? "NHL Legacy" : m[size_t(i)].subject, g_small, i == sel ? fg : dim);
         }
     }
-    text(40, PH - 44, m.empty() ? "B / O: back" : "A / X: accept      B / O: decline", g_small, dim);
+    const int hint_y = PH - 44, hint_mid = hint_y + 14;
+    if (m.empty()) {
+        text(pad_button(40, hint_mid, false), hint_y, "Back", g_small, dim);
+    } else {
+        text(pad_button(40, hint_mid, true), hint_y, "Accept", g_small, dim);
+        text(pad_button(200, hint_mid, false), hint_y, "Decline", g_small, dim);
+    }
     GdiFlush();
     uint32_t* out = g_out[flip ^= 1];
     for (int i = 0; i < PW * PH; i++) {
