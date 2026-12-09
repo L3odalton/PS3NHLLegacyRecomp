@@ -411,11 +411,16 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         fflush(stderr);
         return;
     }
-    case 25:    /* entry of func_00F36FF4: it clears the online flag 0x02266C4C (no more requests, "EA server not available") */
-        fprintf(stderr, "[league] online flag cleared by func_00F36FF4: r3=%08X r4=%d r5=%d lr=%08X\n",
-                (uint32_t)ctx->gpr[3], (int32_t)ctx->gpr[4], (int32_t)ctx->gpr[5], lr);
+    case 25: {  /* entry of func_00F36FF4: it clears the online flag 0x02266C4C (no more requests, "EA server not available") */
+        /* func_00EFB6C0 (invite accepted) gets here when the game session [0x0222FF14] is 0 or the
+         * mode object's sub-mode (+8) is 1, 5 or 6: the line shows which held */
+        const uint32_t mode = rd32(0x021C0324u);
+        fprintf(stderr, "[league] online flag cleared by func_00F36FF4: r3=%08X r4=%d r5=%d lr=%08X session %08X mode %d sub %d\n",
+                (uint32_t)ctx->gpr[3], (int32_t)ctx->gpr[4], (int32_t)ctx->gpr[5], lr, rd32(0x0222FF14u),
+                readable(mode) ? (int32_t)rd32(mode) : -1, readable(mode) ? (int32_t)rd32(mode + 8) : -1);
         log_chain(ctx, 16);
         return;
+    }
     case 22:    /* func_00E6CB4C(cache r3, on r4): the client's game cache is switched on/off (count +0x168, on +0x154) */
         fprintf(stderr, "[league] game cache %08X %s: count %d on %d range %d..%d lr=%08X\n", (uint32_t)ctx->gpr[3],
                 (ctx->gpr[4] & 0xFF) ? "on" : "off", (int32_t)rd32((uint32_t)ctx->gpr[3] + 0x168), (int)rd8((uint32_t)ctx->gpr[3] + 0x154),
