@@ -465,6 +465,8 @@ extern "C" int nhl_skip_intro(void)
  * which is exactly what an in-place-safe stream decodes to. Streams the game would have
  * misdecoded are counted in [REFPACK] lines. Hand hook tools/nhl_hooks.py REFPACK at the
  * function entry; NHL_REFPACK_HOST=0 = game decoder. */
+extern "C" uint32_t nhl_gmc_flow_size(void);                                 /* nhl_gmconnected.cpp */
+extern "C" void nhl_gmc_flow_patch(uint8_t* out, uint32_t size, uint32_t dst);
 extern "C" int nhl_refpack_inplace(ppu_context* ctx)
 {
     static int on = -1;
@@ -493,7 +495,9 @@ extern "C" int nhl_refpack_inplace(ppu_context* ctx)
     static const uint8_t kPressAfter[18]  = { 0xB9,0x01,0xAF,0xCA,0x12,0x9D,0x00,0x00,0x00,0x00,0x07,0x59,0xB0,0xCB,0x59,0x5A,0xB0,0x4E };
     const uint32_t kPressAt = 0x40FD;
     const int press = size == 0x4AC5u && nhl_skip_intro();
-    if (!press && (dst >= src + len || src >= dend)) return 0;   /* no overlap: the game's own decode is safe */
+    const uint32_t gmc_size = nhl_gmc_flow_size();
+    const int gmc = gmc_size && size == gmc_size;   /* [GMC] nhl_gmconnected.cpp: league flow script */
+    if (!press && !gmc && (dst >= src + len || src >= dend)) return 0;   /* no overlap: the game's own decode is safe */
     const int inplace = dend >= src + i && dend <= src + len;   /* the game's D8 branch; else its plain decode */
 
     thread_local std::vector<uint8_t> in;
@@ -538,6 +542,11 @@ extern "C" int nhl_refpack_inplace(ppu_context* ctx)
         if (hit) std::memcpy(out + kPressAt, kPressAfter, 18);
         std::fprintf(stderr, "[SKIP-INTRO] Press Start screen %s (dst=0x%08X len=0x%X)\n",
                      hit ? "presses Start by itself" : "not the expected script, left as is", dst, len);
+        ctx->gpr[3] = size;
+        return 1;
+    }
+    if (gmc) {
+        if (!bad && o == size) nhl_gmc_flow_patch(out, size, dst);
         ctx->gpr[3] = size;
         return 1;
     }

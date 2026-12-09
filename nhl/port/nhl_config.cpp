@@ -171,6 +171,7 @@ void nhl_config_load(const char* config)
         } else if (e.sec == "game") {
             if (k == "skip_intro") set_default("NHL_SKIP_INTRO", e.val);            /* #297 */
             else if (k == "ot_realtime") set_default("NHL_OT_REALTIME", e.val);     /* OTRT nhl_clock.cpp */
+            else if (k == "gm_connected") set_default("NHL_GM_CONNECTED", e.val);   /* GMC nhl_gmconnected.cpp */
             else if (k == "jersey_cap") set_default("NHL_JERSEY_CAP", e.val);       /* #328 */
             else if (k == "team32") set_default("NHL_TEAM32", e.val);               /* #329 */
             else if (k == "team32_season") set_default("NHL_T32_SEASON", e.val);    /* #330 */
