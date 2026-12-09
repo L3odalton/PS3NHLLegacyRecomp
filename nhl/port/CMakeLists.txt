@@ -201,6 +201,7 @@ add_executable(${PROJECT_NAME}
     nhl_npinvite.cpp   # NHL: friends and game invitations through that server instead of PSN
     nhl_league_setup_trace.cpp  # NHL: league set-up trace (NHL_LEAGUE_SETUP_TRACE, diagnostics)
     nhl_groups.cpp     # NHL: Season groups (conferences / divisions) for pack leagues (#335)
+    nhl_clock.cpp      # NHL: regular-season 3-on-3 overtime in real time (OTRT)
     nhl_edge.c      # NHL: Edge Geometry job recon (#268)
     nhl_edge_native.c  # NHL: native Edge decompress + skin + compress (#292)
     nhl_eal3.c      # NHL: EALayer3 decoder job recon + corpus capture (#304)

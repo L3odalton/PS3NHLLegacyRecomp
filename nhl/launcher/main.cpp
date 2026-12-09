@@ -235,6 +235,7 @@ struct App {
     bool frame_skip = false;  // [video] frame_skip = 1 (#342 -> GCM_FLIP_ON_TICK, #340)
     bool ice_bounce = true;   // [video] ice_bounce = 0 turns it off (#298)
     bool skip_intro = false;  // [game] skip_intro = 1 (#297)
+    bool ot_realtime = false; // [game] ot_realtime = 1 (OTRT)
     bool jersey_cap = true;   // [game] jersey_cap = 1 (#328, default on)
     bool team32 = false;      // [game] team32 = 0 (#329, Puck Peak's 32 teams, default off)
     int team32_season = 5;    // [game] team32_season = 2021 + this (#330, default 2026 = 2026-27)
@@ -356,6 +357,7 @@ struct App {
         frame_skip = ini.get("video", "frame_skip", "0") == "1";
         ice_bounce = ini.get("video", "ice_bounce", "1") != "0";
         skip_intro = ini.get("game", "skip_intro", "0") == "1";
+        ot_realtime = ini.get("game", "ot_realtime", "0") == "1";
         jersey_cap = ini.get("game", "jersey_cap", "1") != "0";
         team32 = ini.get("game", "team32", "0") == "1";
         team32_season = std::clamp(atoi(ini.get("game", "team32_season", "2026").c_str()) - 2021, 0, 5);
@@ -397,6 +399,7 @@ struct App {
         ini.set("video", "frame_skip", frame_skip ? "1" : "0");
         ini.set("video", "ice_bounce", ice_bounce ? "1" : "0");
         ini.set("game", "skip_intro", skip_intro ? "1" : "0");
+        ini.set("game", "ot_realtime", ot_realtime ? "1" : "0");
         ini.set("game", "jersey_cap", jersey_cap ? "1" : "0");
         ini.set("game", "team32", team32 ? "1" : "0");
         ini.set("game", "team32_season", std::to_string(2021 + team32_season));
@@ -971,6 +974,11 @@ void draw_patch(App& app, float cw)
     changed |= ui::toggle_row("Skip the intro", &app.skip_intro,
                               "Boots to the main menu. No intro video, legal screen, Press Start or "
                               "autosave notice. Autosave stays on. From Puck Peak's RPCS3 patch.", cw);
+    changed |= ui::toggle_row("Overtime in real time", &app.ot_realtime,
+                              "The five-minute 3-on-3 overtime of the regular season runs in real "
+                              "time: five minutes on the clock take five minutes. Other overtimes and "
+                              "the periods keep the game's clock. In an online game both players need "
+                              "the same setting.", cw);
 
     ui::section("TEAMS AND ROSTERS");
     changed |= ui::toggle_row("More jersey slots", &app.jersey_cap,
