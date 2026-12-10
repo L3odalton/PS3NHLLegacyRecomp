@@ -204,8 +204,8 @@ std::vector<uint8_t> find_photo(const fs::path& install, const std::string& game
 // ---- app state ---------------------------------------------------------------
 
 enum class Screen { Setup, Installing, Home };
-enum Page { kPlay, kGraphics, kPatch, kMods, kFiles, kHelp, kOnline, kPages };
-const char* const kPageNames[kPages] = { "PLAY", "GRAPHICS", "GAME PATCH", "MODS", "GAME FILES", "HELP", "ONLINE" };
+enum Page { kPlay, kGraphics, kOnline, kPatch, kMods, kFiles, kHelp, kPages };
+const char* const kPageNames[kPages] = { "PLAY", "GRAPHICS", "ONLINE", "GAME PATCH", "MODS", "GAME FILES", "HELP" };
 
 // An lcconnect subcommand's answer (status, link, claim, signout): its last line, one
 // JSON object. The fields the launcher reads are flat strings and booleans.
