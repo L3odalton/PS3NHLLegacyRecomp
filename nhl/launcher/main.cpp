@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cmath>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -48,6 +49,14 @@ ID3D11RenderTargetView* g_rtv;
 UINT g_resize_w, g_resize_h;
 HWND g_hwnd;
 constexpr UINT WM_GAME_EXITED = WM_APP + 1;
+constexpr UINT WM_HELPER_LINE = WM_APP + 2;   // lParam: new std::string, lcconnect's first line
+
+std::string strip(const char* s)
+{
+    std::string v(s);
+    const size_t a = v.find_first_not_of(" \t\r\n"), b = v.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : v.substr(a, b - a + 1);
+}
 std::vector<std::wstring> g_drops;   // files / folders dropped on the window
 bool g_activated = false;             // window got focus back: re-read mods\ (edited in Explorer meanwhile)
 
@@ -252,6 +261,14 @@ struct App {
     std::string last_log;     // err log of the latest run
     std::string trax_err;     // #318: why the EA Trax songs could not be added at the last PLAY
     bool game_running = false;
+    // Online play: the connection helper lcconnect (Legacy Connected's server repo) runs
+    // next to the game and carries all its traffic to the server. [online] server and name;
+    // bind only for a second game on the same computer (127.0.0.2).
+    char server_url[256] = "", player_name[64] = "";
+    std::string bind = "127.0.0.1";
+    HANDLE helper = nullptr, helper_in = nullptr;   // the helper exits when helper_in closes
+    bool connecting = false;
+    std::wstring run_stamp;   // game_<date>_<time> of the current PLAY, names its logs
     std::vector<ModInfo> mods;
     std::string roster;   // active roster source (#257), "" = your own
     bool mods_dirty = true;
@@ -365,6 +382,9 @@ struct App {
         team32_season = std::clamp(atoi(ini.get("game", "team32_season", "2026").c_str()) - 2021, 0, 5);
         stock_names = ini.get("game", "stock_names", "0") == "1";
         more_leagues = ini.get("game", "more_leagues", "0") == "1";
+        strncpy(server_url, ini.get("online", "server").c_str(), sizeof server_url - 1);
+        strncpy(player_name, ini.get("online", "name").c_str(), sizeof player_name - 1);
+        bind = ini.get("online", "bind", "127.0.0.1");
         { const int g = atoi(ini.get("game", "usermusic_gain", "12").c_str());
           um_gain = g >= 18 ? 3 : g >= 12 ? 2 : g >= 6 ? 1 : 0; }
         { const int s = atoi(ini.get("video", "msaa", "4").c_str());
@@ -408,6 +428,8 @@ struct App {
         ini.set("game", "team32_season", std::to_string(2021 + team32_season));
         ini.set("game", "stock_names", stock_names ? "1" : "0");
         ini.set("game", "more_leagues", more_leagues ? "1" : "0");
+        ini.set("online", "server", strip(server_url));
+        ini.set("online", "name", strip(player_name));
         { static const char* const g[] = { "0", "6", "12", "18" }; ini.set("game", "usermusic_gain", g[um_gain & 3]); }
         ini.set("video", "msaa", kMsaa[msaa].value);
         ini.set("video", "aniso", kAniso[aniso].value);
@@ -582,6 +604,138 @@ struct App {
         GetLocalTime(&st);
         wchar_t stamp[32];
         swprintf(stamp, 32, L"game_%04u%02u%02u_%02u%02u%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        run_stamp = stamp;
+        if (strip(server_url).empty()) {
+            set_online_env(false);
+            launch_game();
+        } else {
+            start_helper();   // the game starts once the helper is connected (helper_answered)
+        }
+    }
+
+    // The online id the game logs in with and the helper and server know the player by:
+    // the same rule as the runtime's (np_psnr.c), 3-16 letters, digits, - or _, a letter first.
+    static std::string online_id(const std::string& want)
+    {
+        std::string id;
+        for (char c : want)
+            if (id.size() < 16 && (isalnum((unsigned char)c) || c == '-' || c == '_')) id += c;
+        return id.size() >= 3 && isalpha((unsigned char)id[0]) ? id : std::string();
+    }
+
+    std::string player_id() const
+    {
+        const std::string want = strip(player_name);
+        if (!want.empty()) return online_id(want);
+        const char* user = getenv("USERNAME");
+        return online_id(user ? user : "");
+    }
+
+    // The game reaches the server only through the helper: everything on the helper's
+    // loopback address. Process variables win over [env] in nhl_settings.ini.
+    bool online_env = false;
+    void set_online_env(bool on)
+    {
+        if (!on && !online_env) return;   // leave variables the user set alone
+        const std::wstring ip = widen(bind), id = widen(player_id());
+        SetEnvironmentVariableW(L"PS3_NET_REDIRECT", on ? ip.c_str() : nullptr);
+        SetEnvironmentVariableW(L"PS3_NET_ONLINE", on ? L"1" : nullptr);
+        SetEnvironmentVariableW(L"PSNR_SERVER", on ? ip.c_str() : nullptr);
+        SetEnvironmentVariableW(L"PS3_NP_ONLINE_ID", on ? id.c_str() : nullptr);
+        online_env = on;
+    }
+
+    // Starts lcconnect, which prints "ready" once it is connected and listening, or
+    // "error: ..." and exits. It exits by itself when helper_in closes (-watch-stdin), so
+    // it never outlives the launcher.
+    void start_helper()
+    {
+        const fs::path exe = install / "lcconnect.exe", logs = install / "logs";
+        std::error_code ec;
+        const std::string url = strip(server_url), id = player_id();
+        if (!fs::exists(exe, ec)) { status = "lcconnect.exe is missing from " + narrow(install.wstring()) + ". Online play needs it."; return; }
+        if (url.find_first_of(" \"") != std::string::npos) { status = "The server address has a space or a quote in it."; return; }
+        if (id.empty()) { status = "Set a player name for online play: 3-16 letters, digits, - or _, starting with a letter."; return; }
+        SECURITY_ATTRIBUTES sa = { sizeof sa, nullptr, TRUE };
+        HANDLE out_r, out_w, in_r, in_w;
+        if (!CreatePipe(&out_r, &out_w, &sa, 0)) { status = "Could not start the connection helper (pipe)."; return; }
+        if (!CreatePipe(&in_r, &in_w, &sa, 0)) {
+            CloseHandle(out_r); CloseHandle(out_w);
+            status = "Could not start the connection helper (pipe).";
+            return;
+        }
+        // Our ends stay with the launcher: the game, started later with inherited handles,
+        // must not hold the helper's stdin open.
+        SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+        HANDLE log = CreateFileW((logs / (run_stamp + L".lcconnect.log")).c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, 0, nullptr);
+        STARTUPINFOW si = { sizeof si };
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = in_r;
+        si.hStdOutput = out_w;
+        si.hStdError = log;
+        PROCESS_INFORMATION pi = {};
+        std::wstring cmd = L"\"" + exe.wstring() + L"\" -watch-stdin -server \"" + widen(url) + L"\" -name " + widen(id) +
+                           L" -bind " + widen(bind);
+        const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                                       install.c_str(), &si, &pi);
+        CloseHandle(in_r);
+        CloseHandle(out_w);
+        if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+        if (!ok) {
+            CloseHandle(out_r); CloseHandle(in_w);
+            status = "Could not start the connection helper (error " + std::to_string(GetLastError()) + ")";
+            return;
+        }
+        CloseHandle(pi.hThread);
+        helper = pi.hProcess;
+        helper_in = in_w;
+        connecting = true;
+        game_running = true;   // PLAY stays disabled until the game has ended
+        status = "Connecting to " + url + " ...";
+        std::thread([out_r] {
+            std::string line;
+            char c;
+            DWORD n;
+            while (line.size() < 1024 && ReadFile(out_r, &c, 1, &n, nullptr) && n == 1 && c != '\n')
+                if (c != '\r') line += c;
+            CloseHandle(out_r);
+            PostMessageW(g_hwnd, WM_HELPER_LINE, 0, (LPARAM) new std::string(line));
+        }).detach();
+    }
+
+    // The helper's first line.
+    void helper_answered(const std::string& line)
+    {
+        connecting = false;
+        game_running = false;
+        if (line == "ready") {
+            status.clear();
+            set_online_env(true);
+            launch_game();
+            if (!game_running) stop_helper();
+            return;
+        }
+        stop_helper();
+        status = line.rfind("error: ", 0) == 0
+                     ? "Could not go online: " + line.substr(7)
+                     : "The connection helper stopped. Its log: logs\\" + narrow(run_stamp) + ".lcconnect.log";
+    }
+
+    void stop_helper()
+    {
+        if (helper_in) { CloseHandle(helper_in); helper_in = nullptr; }
+        if (helper) {
+            if (WaitForSingleObject(helper, 3000) == WAIT_TIMEOUT) TerminateProcess(helper, 1);
+            CloseHandle(helper);
+            helper = nullptr;
+        }
+    }
+
+    void launch_game()
+    {
+        const fs::path exe = install / "NHLLegacy.exe", logs = install / "logs";
+        const std::wstring stamp = run_stamp;
         last_log = narrow((logs / (std::wstring(stamp) + L".err.log")).wstring());
         SECURITY_ATTRIBUTES sa = { sizeof sa, nullptr, TRUE };
         HANDLE out = CreateFileW((logs / (std::wstring(stamp) + L".out.log")).c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, 0, nullptr);
@@ -864,7 +1018,7 @@ void draw_play(App& app, ImVec2 o, float W, float H)
     ImGui::SetCursorScreenPos(at(72, 404));
     app.focus_here();
     ImGui::BeginDisabled(app.game_running || app.mod_busy);   // a mod install would race PLAY's mod compose
-    if (ui::button(app.game_running ? "RUNNING###play" : "PLAY###play", px(310, 80), ui::Btn::Hero)) app.play();
+    if (ui::button(app.connecting ? "CONNECTING###play" : app.game_running ? "RUNNING###play" : "PLAY###play", px(310, 80), ui::Btn::Hero)) app.play();
     ImGui::EndDisabled();
     if (app.mod_busy)
         ui::text(d, ui::F.body, px(15), at(400, 434), ui::kDim, "Installing a mod...");
@@ -967,6 +1121,22 @@ void draw_graphics(App& app, float cw)
 
 // Game patches: changes to the game itself (Puck Peak's patches, the roster / league limits). Same
 // [game] settings in nhl_settings.ini as before; they only moved here from the Graphics page.
+// A labelled text field in a settings list; true once an edit is finished (focus left
+// or Enter), so the setting is saved once and not on every key.
+bool text_row(const char* label, const char* id, char* buf, size_t cap, const char* hint, const char* help, float w)
+{
+    ImGui::PushID(id);
+    ui::para(ui::F.body, 15, ui::kDim, label, w);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, px(12, 10.5f));
+    ImGui::SetNextItemWidth(w);
+    ImGui::InputTextWithHint("##text", hint, buf, cap);
+    ImGui::PopStyleVar();
+    if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) ui::set_info(label, help);
+    const bool done = ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::PopID();
+    return done;
+}
+
 void draw_patch(App& app, float cw)
 {
     heading("GAME PATCH");
@@ -989,6 +1159,13 @@ void draw_patch(App& app, float cw)
                               "head-to-head league game both players return to the league hub instead "
                               "of the main menu, and accepting a league game invite keeps you in the "
                               "league. Off: the game as shipped.", cw);
+    changed |= text_row("Server", "server", app.server_url, sizeof app.server_url, "Empty: offline",
+                        "The Legacy Connected server you play on, as its operator gave it: wss://host or "
+                        "ws://host:8080. PLAY connects to it first, then starts the game. Empty: offline, "
+                        "no online modes.", cw);
+    changed |= text_row("Player name", "name", app.player_name, sizeof app.player_name, "Empty: your Windows user name",
+                        "Your name online, the one the server knows you by: 3 to 16 letters, digits, - or _, "
+                        "starting with a letter.", cw);
 
     ui::section("TEAMS AND ROSTERS");
     changed |= ui::toggle_row("More jersey slots", &app.jersey_cap,
@@ -1811,8 +1988,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     for (bool done = false; !done;) {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_HELPER_LINE) {
+                std::unique_ptr<std::string> line(reinterpret_cast<std::string*>(msg.lParam));
+                app.helper_answered(*line);
+            }
             if (msg.message == WM_GAME_EXITED) {
                 app.game_running = false;
+                app.stop_helper();
                 if (msg.wParam != 0) {
                     app.status = "The game closed with code " + std::to_string((long long)(int)msg.wParam) +
                                  ". Use Report a problem to collect the logs.";
@@ -1848,6 +2030,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     if (app.prog) app.prog->cancel = true;
+    app.stop_helper();
     if (app.worker.joinable()) app.worker.join();
     if (app.report_worker.joinable()) app.report_worker.join();
     if (app.audio_worker.joinable()) app.audio_worker.join();
