@@ -18,6 +18,7 @@
 #include "pkg.h"
 #include "self_decrypt.h"
 #include "sfo.h"
+#include "stock_roster.h"
 #include "../../ps3recomp/ps3recomp-master/libs/system/ps3_psf.h"   // the port's own PARAM.SFO writer (#257)
 
 namespace fs = std::filesystem;
@@ -468,10 +469,25 @@ void update_from_folder(const fs::path& src, const fs::path& update, const fs::p
         const fs::path from = src / fs::path(widen(f.path));
         p.set_label(std::string("Checking the update: ") + f.path);
         std::string h;
-        if (!same_size(from, f.size) || ((h = sha1_file(from, &p)) != f.sha1 && !(f.sha1_eu && h == f.sha1_eu)))
+        const fs::path to = update / fs::path(widen(f.path));
+        if (!same_size(from, f.size) || ((h = sha1_file(from, &p)) != f.sha1 && !(f.sha1_eu && h == f.sha1_eu))) {
+            /* [#14] PARAM.SFO only describes the update (title, version, flags): RPCS3 setups and community patches
+             * can rewrite it (sqeet183: an RPCS3 folder's BLUS31540 01.01 PARAM.SFO with another SHA-1). It is taken
+             * as it is when it still names the game's 1.01 update; the game files keep their exact checks. */
+            std::vector<uint8_t> sfo;
+            if (_stricmp(f.path, "PARAM.SFO") == 0 && read_file(from, sfo)) {
+                auto kv = sfo_parse(sfo);
+                const std::string id = kv["TITLE_ID"];
+                if ((id == kTitleId || (*kTitleIdEu && id == kTitleIdEu)) && kv["APP_VER"] == "01.01") {
+                    write_all(to, sfo);
+                    p.add_log("The update folder's PARAM.SFO is not the official file, but names the " + id +
+                              " 1.01 update: used as it is");
+                    continue;
+                }
+            }
             throw std::runtime_error(std::string("the update folder's ") + f.path +
                                      " is not the official 1.01 file (pick the .pkg instead?)");
-        const fs::path to = update / fs::path(widen(f.path));
+        }
         if (!same_size(to, f.size)) copy_file(from, to, p, p.frac, p.frac);
     }
     std::vector<fs::path> extra;
@@ -873,6 +889,60 @@ std::string build_roster_save(const fs::path& mod_roster, const fs::path& save, 
         if (fs::is_regular_file(icon, ec)) { CopyFileW(icon.c_str(), (dir / L"ICON0.PNG").c_str(), FALSE); break; }
     return "";
 }
+
+// The game changes a roster as it loads one (pack teams, 32 teams + the chosen season, more
+// leagues); with no roster save it plays its built-in nhlng.db untouched -- no pack leagues, no
+// 32-team season (found on the NHL 14 port, 12-08, after turning a mod roster off). So when the
+// player's own roster is in use, they have none, and one of those is on, the built-in roster goes
+// in as a save (stock_roster.cpp).
+bool roster_patches_on(const fs::path& inst)
+{
+    Ini ini;
+    ini.load((inst / "nhl_settings.ini").wstring());
+    if (ini.get("game", "team32", "0") == "1" || ini.get("game", "more_leagues", "0") == "1") return true;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(inst / "mods", ec); it != fs::directory_iterator(); it.increment(ec))
+        if (it->is_directory(ec) && ini.get("mods", narrow(it->path().filename().wstring()), "1") == "1" &&
+            fs::is_directory(it->path() / "USRDIR" / "teampacks", ec))
+            return true;
+    return false;
+}
+
+std::string ensure_stock_roster(const fs::path& inst, const fs::path& save, const std::string& title, std::string* summary)
+{
+    std::error_code ec;
+    const std::wstring prefix = widen(title + "02");
+    for (auto it = fs::directory_iterator(save, ec); it != fs::directory_iterator(); it.increment(ec))
+        if (it->is_directory(ec) && it->path().filename().wstring().rfind(prefix, 0) == 0) return "";   // the player has one
+    if (!roster_patches_on(inst)) return "";
+    Ini ini;
+    ini.load((inst / "nhl_settings.ini").wstring());
+    fs::path disc = widen(ini.get("paths", "disc", "game"));
+    if (disc.is_relative()) disc = inst / disc;
+    std::vector<uint8_t> data;
+    std::string e = stock_roster_save({ disc / "PS3_GAME" / "USRDIR" / "cacheboot.big",
+                                        inst / "data" / "hdd1" / "cache" / widen(title) / "cacheboot.big",
+                                        inst / "data" / "hdd1" / "cache" / kTitleId / "cacheboot.big" }, data);
+    if (!e.empty()) return e;
+    const std::string dir_name = title + "0200";
+    const fs::path dir = save / widen(dir_name);
+    fs::create_directories(dir, ec);
+    FILE* sd = _wfopen((dir / L"SYS-DATA").c_str(), L"wb");
+    if (!sd) return "cannot write the roster's SYS-DATA";
+    const bool wrote = fwrite(data.data(), 1, data.size(), sd) == data.size();
+    if (fclose(sd) != 0 || !wrote) return "cannot write the roster's SYS-DATA";
+    uint8_t sfo[4096];
+    const char* game = title == kTitleIdEu ? "NHL\xE2\x84\xA2 Legacy" : "NHL\xC2\xAE Legacy Edition";   // the disc's TITLE
+    const size_t n = ps3_psf_build(sfo, sizeof sfo, dir_name.c_str(), game, "NHL Legacy Roster", "Rosters", 0, "000");
+    FILE* fp = n ? _wfopen((dir / L"PARAM.SFO").c_str(), L"wb") : nullptr;
+    if (!fp) return "cannot write the roster's PARAM.SFO";
+    fwrite(sfo, 1, n, fp);
+    fclose(fp);
+    const fs::path icon = save / widen(title + "0000") / L"ICON0.PNG";
+    if (fs::is_regular_file(icon, ec)) CopyFileW(icon.c_str(), (dir / L"ICON0.PNG").c_str(), FALSE);
+    if (summary && summary->empty()) *summary = "the game's own roster placed as a save (the roster options apply to it)";
+    return "";
+}
 }  // namespace
 
 std::string apply_roster(const std::wstring& install_dir, std::string* summary)
@@ -895,7 +965,8 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary)
     const std::string want_src = want.empty() ? "" : sha1_file(mod_roster / "SYS-DATA");
     const std::string cur = read_text(stash / "active.txt");
     if (cur == want) {
-        if (want.empty() || read_text(stash / "active-src.txt") == want_src) return "";
+        if (want.empty()) return ensure_stock_roster(inst, save, title, summary);
+        if (read_text(stash / "active-src.txt") == want_src) return "";
         fs::remove_all(save / mod_save, ec);
         if (std::string e = build_roster_save(mod_roster, save, want, title); !e.empty()) return e;
         write_text(stash / "active-src.txt", want_src);
@@ -929,6 +1000,7 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary)
     write_text(stash / "active.txt", want);
     write_text(stash / "active-src.txt", want_src);
     if (summary && summary->empty()) *summary = want.empty() ? "using your own roster" : "using the roster of '" + want + "'";
+    if (want.empty()) return ensure_stock_roster(inst, save, title, summary);
     return "";
 }
 

@@ -354,23 +354,16 @@ bool t32_league_calendars(std::vector<uint8_t>& db, uint32_t& dbsize, std::strin
     return true;
 }
 
-/* The converter (nhl_roster_convert while 32 teams are on). 1 = changed, 0 = left as it is. */
-int t32_convert(std::vector<uint8_t>& db_in, uint32_t& dbsize_in)
+/* Who plays where (ulGe entries (team slot, link) -> caBZ (link -> player id) -> cPbu row) and the
+ * roster's Coachella Valley / Henderson custom slots (-1 = none). T / P are opened on db. */
+static bool roster_teams(std::vector<uint8_t>& db, Tab& T, Tab& P, std::vector<std::vector<uint32_t>>& on_team, int& cv, int& hn)
 {
-    if (!nhl_t32_on) return 0;
-    const int k = nhl_t32_k, year = 2015 + k;
-    std::vector<uint8_t> db = db_in;
-    uint32_t dbsize = dbsize_in;
-    Tab T, P, U, C;
-    if (!T.open(db, "ttOk") || !P.open(db, "cPbu") || !U.open(db, "ulGe") || !C.open(db, "caBZ")) {
-        printf("[t32] roster: tables missing, not converted\n");
-        return 0;
-    }
-    /* who plays where: ulGe entries (team slot, link) -> caBZ (link -> player id) -> cPbu row */
+    Tab U, C;
+    if (!T.open(db, "ttOk") || !P.open(db, "cPbu") || !U.open(db, "ulGe") || !C.open(db, "caBZ")) return false;
     std::map<uint32_t, uint32_t> row_of_pid, pid_of_link;
     { const F id = P.f("zIBw"); for (uint32_t r = 0; r < P.cnt(); r++) row_of_pid[(uint32_t)P.get(r, id)] = r; }
     { const F li = C.f("qEfv"), pi = C.f("qFky"); for (uint32_t r = 0; r < C.cnt(); r++) pid_of_link[(uint32_t)C.get(r, li)] = (uint32_t)C.get(r, pi); }
-    std::vector<std::vector<uint32_t>> on_team(256);
+    on_team.assign(256, {});
     {
         const F tm = U.f("BSXd"), li = U.f("TWSX");
         for (uint32_t e = 0; e < U.cnt(); e++) {
@@ -384,25 +377,58 @@ int t32_convert(std::vector<uint8_t>& db_in, uint32_t& dbsize_in)
     }
     std::vector<int> members(256);
     for (int s = 0; s < 256; s++) members[s] = (int)on_team[s].size();
-    const int cv = find_club(T, members, kCoachella), hn = find_club(T, members, kHenderson);
-    nhl_t32_farm[0] = cv >= 0 ? cv : 234;
-    nhl_t32_farm[1] = hn >= 0 ? hn : 235;
-    if (P.f("WBbd").bits >= 6) {
-        printf("[t32] roster: already a 32-team roster, farm clubs %d / %d\n", nhl_t32_farm[0], nhl_t32_farm[1]);
-        return 0;
+    cv = find_club(T, members, kCoachella); hn = find_club(T, members, kHenderson);
+    return true;
+}
+
+int nhlr_narrow(std::vector<uint8_t>& db, uint32_t dbsize, const char t[4], const char f[4], unsigned to, int* blocked);
+
+/* The converter (nhl_roster_convert while 32 teams are on). 1 = changed, 0 = left as it is.
+ * [#355] A roster that is not converted (no Coachella Valley / Henderson: the stock roster or any
+ * 30-team one) still gets its player rights (exhibitionplayerbiotable.proteam) in the 6 bits the
+ * 32-team game's description gives that field (nhl_t32.cpp fit_meta); with 5 the game reads every
+ * player record shifted (seen on NHL 15's stock roster save, NHL 15 #362). t32_save narrows it back. */
+int t32_convert(std::vector<uint8_t>& db_in, uint32_t& dbsize_in)
+{
+    if (!nhl_t32_on) return 0;
+    const int k = nhl_t32_k, year = 2015 + k;
+    std::vector<std::vector<uint32_t>> on_team;
+    int cv = -1, hn = -1;
+    {
+        Tab T0, P0;
+        if (!roster_teams(db_in, T0, P0, on_team, cv, hn)) {
+            printf("[t32] roster: tables missing, not converted\n");
+            return 0;
+        }
+        nhl_t32_farm[0] = cv >= 0 ? cv : 234;
+        nhl_t32_farm[1] = hn >= 0 ? hn : 235;
+        if (P0.f("WBbd").bits >= 6) {
+            printf("[t32] roster: already a 32-team roster, farm clubs %d / %d\n", nhl_t32_farm[0], nhl_t32_farm[1]);
+            return 0;
+        }
+    }
+
+    /* rights: 6 bits (every roster the 32-team game loads) */
+    {
+        std::vector<uint8_t> w = db_in;
+        int widened = 0;
+        if (!nhlr_widen(w, dbsize_in, rights_depth, nullptr, &widened) || widened != 1) {
+            printf("[t32] roster: rights not widened (%s), not converted\n", nhl_roster_last_error);
+            return 0;
+        }
+        db_in.swap(w);
     }
     if (cv < 0 || hn < 0) {
-        printf("[t32] roster: no Coachella Valley / Henderson team among the custom teams, not converted\n");
-        return 0;
+        printf("[t32] roster: no Coachella Valley / Henderson team among the custom teams: kept as a 30-team roster "
+               "(player rights widened to the 32-team game's 6 bits)\n");
+        return 1;
     }
-    if (!season_of(year)) { printf("[t32] roster: no schedule for %d, not converted\n", year); return 0; }
+    if (!season_of(year)) { printf("[t32] roster: no schedule for %d, not converted (rights widened)\n", year); return 1; }
 
-    /* rights: 6 bits */
-    int widened = 0;
-    if (!nhlr_widen(db, dbsize, rights_depth, nullptr, &widened) || widened != 1) {
-        printf("[t32] roster: rights not widened (%s), not converted\n", nhl_roster_last_error);
-        return 0;
-    }
+    std::vector<uint8_t> db = db_in;
+    uint32_t dbsize = dbsize_in;
+    Tab T, P;
+    T.open(db, "ttOk"); P.open(db, "cPbu");
     const F wb = P.f("WBbd"), pos = P.f("aljv"), born = P.f("dnFq"), clen = P.f("GDhI"), cpay = P.f("dhKk");
     const F xlen = P.f("IrlK"), xpay = P.f("IzRv"), two = P.f("DVoL");
 
@@ -506,13 +532,13 @@ int t32_convert(std::vector<uint8_t>& db_in, uint32_t& dbsize_in)
     std::vector<Row> rows;
     int star = 0, star_day = 0;
     std::string err;
-    if (!season_rows(year, rows, star, star_day)) { printf("[t32] roster: no All-Star day in %d-%02d, not converted\n", year, (year + 1) % 100); return 0; }
+    if (!season_rows(year, rows, star, star_day)) { printf("[t32] roster: no All-Star day in %d-%02d, not converted (rights widened)\n", year, (year + 1) % 100); return 1; }
     const std::vector<Row> fut = future_rows(rows), ahl = ahl_rows(year);
     Tab S, W, B, A;
     if (!S.open(db, "ihmS") || !W.open(db, "Iwiq") || !B.open(db, "byED") || !A.open(db, "AJKN")
         || !write_rows(S, rows, err) || !write_rows(W, rows, err) || !write_rows(B, fut, err) || !write_rows(A, ahl, err)) {
-        printf("[t32] roster: calendar not written (%s), not converted\n", err.empty() ? "table missing" : err.c_str());
-        return 0;
+        printf("[t32] roster: calendar not written (%s), not converted (rights widened)\n", err.empty() ? "table missing" : err.c_str());
+        return 1;
     }
 
     db_in.swap(db);
@@ -525,6 +551,26 @@ int t32_convert(std::vector<uint8_t>& db_in, uint32_t& dbsize_in)
            year, (year + 1) % 100, rk >= 0 ? 2015 + rk : year, ((rk >= 0 ? 2015 + rk : year) + 1) % 100, -shift, factor,
            picks ? k : 0, picks, sv_rights, cv, hn, farm_rights, farm_short ? " (some clubs short)" : "", div_changed,
            rows.size(), sy, sm, sd, star, fut.size(), ahl.size());
+    return 1;
+}
+
+/* [#355] Save while 32 teams are on: a 30-team roster (no Coachella Valley / Henderson) gets its 5-bit
+ * player rights back when every value fits, so the file still loads with 32 teams off (and on RPCS3 /
+ * a PS3) and is widened again at the next 32-team load. A converted roster keeps 6 bits: that is its
+ * "already converted" mark, and Vegas is 32. 1 = changed. */
+int t32_save(std::vector<uint8_t>& db, uint32_t dbsize)
+{
+    if (!nhl_t32_on) return 0;
+    Tab T, P;
+    std::vector<std::vector<uint32_t>> on_team;
+    int cv = -1, hn = -1;
+    if (!roster_teams(db, T, P, on_team, cv, hn) || P.f("WBbd").bits < 6 || (cv >= 0 && hn >= 0)) return 0;
+    int blocked = 0;
+    if (!nhlr_narrow(db, dbsize, "cPbu", "WBbd", 5, &blocked)) {
+        if (blocked) printf("[t32] roster save: player rights keep 6 bits (a player of team 32): this roster now needs 32 teams on\n");
+        return 0;
+    }
+    printf("[t32] roster save: a 30-team roster, player rights back to 5 bits (loads with 32 teams off too)\n");
     return 1;
 }
 

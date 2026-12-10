@@ -66,6 +66,8 @@ int nhl_t32_fit_db(const uint8_t* in, size_t n, nhl_db_depth_fn depth, void* use
 /* [#330] nhl_t32_roster.cpp / nhl_roster.cpp */
 bool t32_league_calendars(std::vector<uint8_t>& db, uint32_t& dbsize, std::string& err);
 int t32_convert(std::vector<uint8_t>& db, uint32_t& dbsize);
+extern int (*nhl_roster_save32)(std::vector<uint8_t>& db, uint32_t dbsize);        /* #355, nhl_roster.cpp */
+int t32_save(std::vector<uint8_t>& db, uint32_t dbsize);                           /* #355, nhl_t32_roster.cpp */
 void nhlr_fix_crcs(std::vector<uint8_t>& db, uint32_t dbsize);
 int nhlr_widen(std::vector<uint8_t>& db, uint32_t dbsize, nhl_db_depth_fn depth, void* user, int* widened);
 extern int (*nhl_roster_convert)(std::vector<uint8_t>& db, uint32_t& dbsize);
@@ -415,6 +417,7 @@ extern "C" void nhl_t32_boot(void)
     }
     nhl_t32_on = 1;
     nhl_roster_convert = t32_convert;   /* [#330] the player's rosters become 32-team rosters as they load */
+    nhl_roster_save32 = t32_save;       /* [#355] 30-team rosters saved back with 5-bit rights */
     printf("[boot] 32 teams on (Puck Peak 32-team patch %s), season %d-%02d: data words written, league files fitted on first read, rosters converted as they load\n",
            "0.29", 2015 + nhl_t32_k, (2016 + nhl_t32_k) % 100);
 }

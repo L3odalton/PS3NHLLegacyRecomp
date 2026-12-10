@@ -129,13 +129,21 @@ def main():
             if " = " in line:
                 k, v = line.split(" = ", 1)
                 seen[k.strip()] = v.strip()
-    o = ["; Jersey names, glove and helmet colours, one block per setup (written by tools/nhl_equipment_ini.py).",
-         "; Jersey: name = the name on the jersey select screen (empty = the game's own; no ; or # in it).",
-         "; Colours are R, G, B (each 0-255; hex RRGGBB works too). A zone you delete keeps the game's colour.",
-         "; Every glove brand of a setup gets the same colours. Setup = Universal (worn by every jersey",
-         "; without its own row), the team's",
-         "; jersey name, or Variant N = jersey variant N (the jersey id style_art_variant is in the comment);",
-         "; era Reebok = modern jerseys, 90s = CCM / retro. Full guide: docs/TEAMPACKS.md, equipment colours.",
+    o = ["; NHL uniforms: jersey names and helmet / glove colours (written by tools/nhl_equipment_ini.py).",
+         ";",
+         "; Each jersey has an id like 1_12_2, the same numbers as its texture (fe/ion/artassets/jerseys/jersey_1_12_2.big):",
+         ";   1    era: 1 = Reebok (modern), 0 = 90s (CCM / retro)",
+         ";   12   the team's art number",
+         ";   2    which of the team's jerseys",
+         "; The comment after each block says whose jersey it is.",
+         ";",
+         ";   [1_12_2 Jersey]   name = the name on the jersey select screen (empty = the game's own)",
+         ";   [1_12_2 Helmet]   the helmet worn with that jersey",
+         ";   [1_12_2 Gloves]   the gloves worn with that jersey (every glove brand)",
+         ";   [FLA Universal Reebok Helmet] / Gloves: worn by every jersey that has no helmet / gloves of its own",
+         ";",
+         "; Colours: R, G, B (each 0-255) or hex RRGGBB. Delete a line to keep the game's colour; blocks you",
+         "; leave as they are change nothing. No ; or # in names. Full guide: docs/TEAMPACKS.md.",
          ""]
     for t in sorted(teams, key=lambda t: teams[t][0]):
         abbr, name = teams[t]
@@ -146,50 +154,63 @@ def main():
         eras = sorted({0, 1} | {e for (tt, _, e, _) in equip if tt == t})
         for era in eras:
             mine = sorted((v, l, jid) for e, v, l, jid in jerseys.get(t, []) if e == era)
-            setups.append((era, 0, "Universal", None, False))
+            setups.append((era, 0, "Universal", None, False, None, None))
             for v, l, jid in mine:
                 ln = LOC[l] if l < len(LOC) else f"Loc {l}"
                 unique = sum(1 for _, l2, _ in mine if l2 == l) == 1 and l < len(LOC)
-                setups.append((era, v + 1, ln if unique else f"Variant {v}", f"{ln}, jersey {jid}", True))
+                same = sorted(v2 for v2, l2, _ in mine if l2 == l)
+                which = "" if len(same) == 1 else f" ({same.index(v) + 1} of {len(same)})"
+                setups.append((era, v + 1, ln if unique else f"Variant {v}", f"{ln}, jersey {jid}", True, jid,
+                               f"{abbr} {ln} jersey{which}, {ERA.get(era, f'era {era}')} era"))
             for (tt, item, e, ev) in sorted(equip):
                 if tt == t and e == era and ev > 0 and not any(s[0] == era and s[1] == ev for s in setups):
-                    setups.append((era, ev, f"Variant {ev - 1}", f"variant {ev - 1}: no jersey of this era uses it", False))
-        for era, ev, label, note, is_jersey in setups:
+                    setups.append((era, ev, f"Variant {ev - 1}", f"variant {ev - 1}: no jersey of this era uses it", False, None, None))
+
+        def kept(*heads):                                  # the user's block under the new or the old (long) header
+            for h in heads:
+                k = " ".join(h.lower().split())
+                if k in old:
+                    used.add(k)
+                    return old[k][1]
+            return None
+
+        for era, ev, label, note, is_jersey, jid, who in setups:
+            long_base = f"{abbr} {label} {ERA.get(era, f'Era {era}')}"
             if is_jersey:                                  # [NHL-338] the jersey's name on the select screen
-                head = f"{abbr} {label} {ERA.get(era, f'Era {era}')} Jersey"
-                key = " ".join(head.lower().split())
-                jid = note.split("jersey ", 1)[1]
-                tag = f"{note}; the game calls it: {seen[jid]}" if jid in seen else f"{note}; empty name = the game's own"
-                o.append(f"[{head}]".ljust(42) + f"; {tag}")
+                head = f"{jid} Jersey"                     # [NHL-374] by the jersey's id
+                tag = f"{who}; the game calls it: {seen[jid]}" if jid in seen else f"{who}; empty name = the game's own"
+                o.append(f"[{head}]".ljust(22) + f"; {tag}")
                 vals = {"name": ""}
-                if key in old:
-                    used.add(key)
-                    vals.update({k: v2 for k, v2 in old[key][1]})
+                mine_old = kept(head, f"{long_base} Jersey")
+                if mine_old is not None:
+                    vals.update({k: v2 for k, v2 in mine_old})
                 o += [f"{k} = {v2}".rstrip() for k, v2 in vals.items()]
                 o.append("")
             for item, zones in ((8, HELMET), (5, GLOVES)):
-                head = f"{abbr} {label} {ERA.get(era, f'Era {era}')} {'Helmet' if item == 8 else 'Gloves'}"
-                key = " ".join(head.lower().split())
+                iname = "Helmet" if item == 8 else "Gloves"
+                long_head = f"{long_base} {iname}"
+                head = f"{jid} {iname}" if is_jersey else long_head   # [NHL-374] a jersey's own by its id
                 row = equip.get((t, item, era, ev))
                 if ev == 0:
-                    users = [s[2] for s in setups if s[0] == era and s[1] > 0 and s[4]
+                    users = [s[5] for s in setups if s[0] == era and s[1] > 0 and s[4]
                              and (t, item, era, s[1]) not in equip]
-                    tag = "worn by every jersey without its own row" + (f": {', '.join(users)}" if users else " (all have one)")
+                    tag = (f"{abbr} {ERA.get(era, f'era {era}')} era: worn by every jersey without its own"
+                           + (f" ({', '.join(users)})" if users else " (all have one)"))
                 else:
-                    tag = note
+                    tag = f"{iname.lower()} worn with the {who}" if is_jersey else f"{abbr} {note}"
                     if row is None:
                         if not is_jersey:
                             continue
                         row = equip.get((t, item, era, 0))
-                        tag += " - no own row: wears Universal until you change a colour here"
+                        tag += " - wears Universal until you change a colour here"
                 if row is None:
                     continue
-                o.append(f"[{head}]".ljust(42) + f"; {tag}")
+                o.append(f"[{head}]".ljust(22 if is_jersey else 42) + f"; {tag}")
                 vals = dict(zip(zones, colours(row, len(zones))))
-                if key in old:                             # keep the user's values
-                    used.add(key)
-                    vals = {z: c for z, c in vals.items() if any(k == z for k, _ in old[key][1])}
-                    vals.update({k: v2 for k, v2 in old[key][1]})
+                mine_old = kept(head, long_head)
+                if mine_old is not None:                   # keep the user's values
+                    vals = {z: c for z, c in vals.items() if any(k == z for k, _ in mine_old)}
+                    vals.update({k: v2 for k, v2 in mine_old})
                 w = max(len(z) for z in zones)
                 o += [f"{z.ljust(w)} = {vals[z]}" for z in zones if z in vals]
                 o += [f"{k.ljust(w)} = {v2}" for k, v2 in vals.items() if k not in zones]

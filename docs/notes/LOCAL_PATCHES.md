@@ -1,5 +1,25 @@
 # Local patches to ps3recomp (candidates for upstream)
 
+## Highlight replay investigation (2026-12-03)
+
+- USER-CONFIRMED after the path alias test: "Replay works". Live fresh-match manager 0x4B3F9E10 now has 3 entries and handle 0x4032C440; failed-open record became success (0x00000000). Entry 0 (type 82) has stored offset 0; entry 2 (type 34) has stored offset 0x9E800. Snapshot: `logs/replayfix2-live-working.txt`. This confirms the root/cache path mismatch blocked recording. The canonical mount-corrected build was installed as `C:\Games\NHL Legacy Native\NHLLegacy.exe` (SHA256 7CAB7B2A37119260E3BAA07E8FE377D2958C4A81C8A7947CC76670D24732AE6F), with the original backed up as `NHLLegacy-before-replay-fix-20261203.exe`. The user's current working fix2 session was not interrupted; its diagnostic hard link remains for that session. The mount-corrected executable itself has passed integration tests and a release build; the user gameplay confirmation was on fix2 with the equivalent path alias.
+
+- Second gameplay test (`NHLLegacy-replay-fix2.exe`): still "No Replay". Live manager 0x4A3E4F10 has count 0, stream status -2 and handle 0 despite the 200 MiB cache. Read-only scan found the failed low-level open record at 0x420A6B10: path `/dev_hdd1/highlights.sav`, access flags 2, result 0x80010006 (ENOENT). Snapshot: `logs/replayfix2-live-state.txt`.
+- Mount mismatch: `cellSysCacheMount` returned `/dev_hdd1/cache/BLUS31540` as a guest path, while the replay reader independently opens `/dev_hdd1/highlights.sav`. RPCS3's `cellSysCache.cpp` returns `/dev_hdd1` and mounts the selected host cache directory there. Corrected mount output and added `libs/system/syscache_path.h` / `ps3_syscache_translate_path` so the context, library, and raw-syscall filesystems map that root consistently to the existing host `data/hdd1/cache/BLUS31540` directory. Old nested guest paths also resolve there without double nesting. Existing caches report RELAYED; new cache directories are created.
+- Integration test links the actual `cellSysCacheMount` and context-aware FS code: verifies mounted root output, existing-data preservation, both guest paths reaching one file, 200 MiB sizing through the mounted path, bare-root translation, prefix boundaries, and a fresh mount. Passes; native release build succeeds, staged as `NHLLegacy-replay-fix3.exe` with matching map archived in `nhl/build`.
+- Diagnostic for the still-running fix2 session: added the previously absent `data/hdd1/highlights.sav` as a hard link to `data/hdd1/cache/BLUS31540/highlights.sav`. This lets a fresh match verify the path mismatch without another binary restart. Both names share one file, not two copies; no recording existed at the root before linking. Gameplay verification pending. With the corrected mount this root-level diagnostic link is outside the guest's mounted cache and can be removed after the fix is verified.
+
+- First gameplay test with the create-flag fix: still "No Replay". Read-only inspection of the paused process found manager 0x4A297130, entry count (+0x157C0) = 0, stream handle (+0x157F0) = 0, stream 0x420A58A0 status (+8) = -2, EA path `hdd1:\highlights.sav`. Its mount root is `/dev_hdd1/cache/BLUS31540`, where the first fix did create `highlights.sav`, but with length zero.
+- Second concrete bug: `cellFsAllocateFileAreaWithoutZeroFill` was a success-only stub. The initialization at 0x01299264 asks it to size the cache to 0x0C800000 (200 MiB). Implemented the path-based resize with `_chsize_s` / `ftruncate`, preserving the retained prefix and returning errors. RPCS3's `sys_fs.cpp` fcntl 0xe0000017 likewise calls `sys_fs_truncate`.
+- Extended regression test passes: the exact 200 MiB request changes file size, retains the existing four-byte payload, supports shrinking, and rejects missing files / unrepresentable sizes. Release build succeeds, staged as `NHLLegacy-replay-fix2.exe`. The zero-byte installed cache was backed up as `highlights.sav.empty-before-allocation-fix` and resized to 209715200 bytes, allowing a fresh match in the still-running first fix to test storage without another executable restart. Gameplay verification pending.
+
+- `runtime/ppu/ppu_fs.cpp`: correct guest open flags to PS3 values: create = 0x40, truncate = 0x200, append = 0x400. The context-aware handler previously used 0x200 / 0x400 / 0x100 respectively. These disagree with `libs/filesystem/cellFs.h` and RPCS3's `Emu/Cell/lv2/sys_fs.h`.
+- Native session `game_20261203_195227.err.log` reports failed opens of `/dev_hdd1/highlights.sav` at lines 3678/3680 and 5664/5667. That file is absent even though its parent directory exists.
+- Game initialization `func_012990A8` requests `cellFsOpen(path, 0x42, ...)` at guest return address 0x01299258: read/write plus CREATE. Ignoring bit 0x40 makes this request fail on a fresh install. The filename comes from `func_01299324` (call to 0x012990A8 at 0x0129952C).
+- Menu population around 0x00436318..0x004363D8 publishes `HAS_REPLAY` only after a gate (`func_002F8830`) and event lookup (`func_012A66C0` -> `func_0129B3E4`). Lookup scans entries of stride 0xB0, rejects +0xA4 == -1, and matches type (+0x40) plus a time-like value (+0x48) within +/-5. Missing highlight storage is a concrete cause candidate for all entries being unavailable while Instant Replay works; gameplay confirmation is still required.
+- `runtime/ppu/tests/test_fs_open.cpp` exercises the real context-aware handler against isolated host files: missing read/write open fails, 0x42 creates, a second 0x42 preserves data, 0x402 appends, 0x202 truncates. All pass. An isolated copy using the old constants fails at the 0x42 create request with 0x80010006 (ENOENT). The native release build succeeds; staged as `C:\Games\NHL Legacy Native\NHLLegacy-replay-fix.exe` while the installed original is still running. No manual placeholder highlight file is needed.
+
+
 All patched lines carry a `[NHL local patch]` comment. Base: ps3recomp master zip downloaded 2026-10-17 (SHA256 5D185E0A…).
 
 | # | File | What | Why |
@@ -866,3 +886,83 @@ User chose the full group build (not the Norway-group hack).
 - GCM_FLIP_LOCK (default 1; 0 = off; ini [video] frame_pacing; live token fpace=0/1 in NHL_PLACE_FILE), only inside the #340 gate and only while the main loop runs (not loads): a release needs d vblanks since the previous one (d = every, every + every/2 rounded up, 2 x every: 2/3/4 = 30/20/15 at the 30 cap), a new update (#340) and the render's flip parked at the gate. Per 2 s window (>= 8 releases): more than 15% late -> one level slower; at a slower level, >= 90% of pictures ready within the faster level's interval for up_wait -> one level faster (up_wait 4 s, doubled up to 32 s when a step up fails within 8 s). GCM_FLIP_LOCK_START=0..2 = first level (test knob). Safety hold and idle rule unchanged.
 - [fpace] every 10 s: lock, level, level changes, late releases, release intervals 2/3/4/5+, steps per picture, judder (mean |screen time of a picture - game time to the next picture|); [flock] logs each level change.
 - Tests: title smokes on a PC (lock toggled, forced start at the slowest level, forced impossible rate): no errors; steps up 4 -> 3 -> 2 in 4 s steps and down after one window, then steady (judder <= 1 ms). Steam Deck match (Low-end, Skip repeated frames, cap 30): 30 fps with judder 2-3 ms in light stretches; heavy stretches lock at 15 with every interval exactly 4 vblanks and 4 steps per picture, judder 0.2-4.7 ms (vs 15-20 ms before). Tester: "frame pacing was even".
+
+## #351 Team packs: jersey room counted right, and grows with the packs (nhl/port/nhl_roster.cpp)
+- Two packs together (KHL + Example League) in a 32-team roster were refused: "packs: no room (... jerseys 877+165/1000 ...)".
+- The room check counted every jersey of each source team (~4 a team), but clone_rows copies only the home / away rows (MSFy = 1, 2 a team).
+- Fix: count_rows takes clone_rows' `only` filter. nhl_roster_boot raises the jersey room to 1000 + 4 x pack teams.
+
+## #352 Pack leagues with 32 teams on: Season Select Team, season start and Play Now (nhl/port/nhl_t32_funcs.cpp, tools/nhl_hooks_data.py)
+- With 32 teams on, func_00289400 / func_002DE654 / func_00128418 hand over to their _t32 copies, and those never got the #335 edits:
+  - Season used the NHL calendar on the pack's team list: self games, and the sim hung.
+  - Select Team ids were cut to 8 bits.
+  - Play Now had no walk jump.
+- Fix: the three edits are in the _t32 copies too (nhl_hooks_gen.py: 56 entries, 89 edits). A season started before the fix keeps its old calendar.
+
+## #353 PR #13 by tanji: system cache at /dev_hdd1, PS3 open flags, real file-area allocation (highlight replays record)
+- Merged on GitHub (bcbdb6e). Ours: nhl_teampack_art_override accepts any /dev_hdd1/ path, since the game now asks for /dev_hdd1/rendering/...
+
+## #354 Team-id high byte tagged (Be a GM jersey select empty with packs on; nhl/port/handwritten/nhl_tid.h, nhl_roster.cpp, tools/nhl_hooks_data.py)
+- With more teams, the kit query reads the team id with byte +0xB as its high byte. That byte is padding in the stock struct, and only our hooked writers set it.
+- Be a GM's team array reaches the query with 0x34 in that byte, so every id read as 0x34xx and no kits matched.
+- Fix: the writers store 0xA0 | bit 8. Readers take bit 8 only from a byte tagged that way; any other byte means high byte 0. Untagged bytes are logged: "[teams] untagged team-id high byte ...".
+- Confirmed in game: 32 teams + KHL + Example League, Be a GM: "jerseys loaded just fine", with the untagged 0x34 lines in the log.
+
+## #355 32 teams on: 30-team rosters get 6-bit player rights at load and 5 bits back at save (nhl/port/nhl_t32_roster.cpp, nhl_roster.cpp, nhl_t32.cpp; NHL 15 #362)
+- With 32 teams on, proteam gets 6 bits, but t32_convert only widened rosters that have the Coachella Valley / Henderson custom teams. A stock 30-team save then loaded scrambled.
+- Fix: t32_convert widens every roster that is not 6-bit yet. The new t32_save (hook nhl_roster_save32) narrows a roster without CV / HN back to 5 bits, so it still loads with 32 teams off. A value needing 6 bits is left alone and logged.
+
+## #356 PGO instrumented build keeps launcher settings (nhl/port/nhl_config.cpp; NHL 15 #363)
+- NHL_PGO_GEN builds read the CRT's startup copy of the environment, so set_default also calls _putenv_s there. Normal and PGO_USE builds are unchanged.
+
+## Release 1.0.6 (2026-12-07)
+- Version 1.0.5 -> 1.0.6 (nhl/port/app.rc, nhl/launcher/launcher.rc). PGO build (release296.profdata) with #351-#356.
+- Smoke test: Play Now match via PAD_AUTOPRESS for 170 s, 60 steps/s, caches opened through /dev_hdd1.
+
+## #370 GitHub issue #17 (Linux / Steam Deck blue screen + audio glitching): Microsoft's HLSL compiler shipped beside the exe (libs/video/rsx_d3dcompiler_load.h, rsx_d3d12_backend.c, rsx_live_draw.c; port of NHL 15 #367)
+- Reporter's log (game_20261208_222446, Steam Deck, RADV VANGOGH): "[FP] PS compile FAIL ... E5005: Method 'CalculateLevelOfDetail' is not defined on type 'Texture2D<float4>'". Proton's d3dcompiler_47 is Wine's builtin (vkd3d-shader), which lacks that method, so every #240 / #245 shader failed -> full-screen blue frames. Failed compiles were retried every frame ([HZ] "PS fxc 1491/806ms", 4-14 presents/s, render_frame ~1 s per second) -> the game ran far below speed and the audio broke up.
+- Fix: NHL 15's rsx_d3dcompiler_load.h, unchanged: D3DCompile / D3DCreateBlob go through nhl_d3dcompiler_47.dll (Windows SDK Redist\D3D\x64 d3dcompiler_47.dll 10.0.26100.7705, MD5 19E527A3...) loaded by full path from the exe's folder; Wine has no builtin of that name, so no launch option is needed. Missing DLL / NHL_D3DCOMPILER=system: the linked import as before. Under Wine Microsoft's output is cached in shadercache/fxc_cache_ms.bin, so an old vkd3d fxc_cache.bin is never reused.
+- NHL 15's #364 / #365 Wine HLSL rewrites were NOT ported (they only matter without the DLL).
+- Build OK (nhl\build, build_370.log). PC smoke (install_test, 50 s): "[D3DC] HLSL compiler: nhl_d3dcompiler_47.dll (Microsoft)", fxc_cache.bin loaded, 60 presents/s. Installed in install_test with nhl_d3dcompiler_47.dll (old exe NHLLegacy_pre370.exe). NOT YET TESTED under Proton.
+- Release: the DLL must ship beside NHLLegacy.exe (dist + README credit, as NHL 15). NHL 14 and NHL 15 already have it.
+
+## Stock roster save (launcher installer.cpp ensure_stock_roster; 2026-12-08)
+- With "own roster" and no roster save, the game plays the disc's nhlng.db untouched: the roster patches (team packs, 32-team convert, more leagues, jersey slots) only run when a roster SAVE loads, so pack leagues / the 32-team season "vanished" (found on NHL 14 when a mod roster was switched off).
+- Fix: on the own-roster paths of apply_roster, if there is no <title>02xx save and 32 teams, more leagues or an enabled mod with USRDIR\teampacks is on, the launcher writes the disc's nhlng.db into the save layout as <title>0200.
+- Check first when pack leagues / the 32-team season vanish: the game log's `[roster] load` line.
+
+## GitHub issue #14: update folder with a rewritten PARAM.SFO (launcher installer.cpp; 2026-12-09)
+- RPCS3 setups and community patches can rewrite the update's PARAM.SFO (another SHA-1), and the install stopped. PARAM.SFO is now taken as it is when it still names the game's title id and APP_VER 01.01; the game files keep their exact checks.
+
+## #369 GitHub issue #16: Be a Pro / create-player portraits grey (libs/video/rsx_d3d12_backend.c; 2026-12-09)
+- The portraits are screenshots: the game copies the shown frame out of a display buffer (NV3089), crops the head (256x256) and body (268x375) and PNG-encodes them into the save. The frame only existed GPU-side, so every portrait made in the port was flat grey (bio "mini face", "Destined for Greatness" billboard).
+- Fix: disp_blit_src(): before a copy out of a display buffer, the pending batch is rendered into the #132 keep copy without presenting (the game draws the portrait frame and copies it without showing it), then read back to guest memory. NHL_DISP_READBACK=0 = off. Rare (create / edit player only).
+- Confirmed in game in NHL Legacy, NHL 14 and NHL 15. Players created before the fix keep their grey PNG until re-captured.
+## [NHL-T32 bagm] Be a GM with 32 teams: draft order (nhl/port/nhl_t32_funcs.cpp via tools/nhl_t32_bagm.py; 2026-12-09)
+- The draft (func_003C5FC4_t32) splits teams by the standings query's column 137 (playoff round), which read 0 for every team in Be a GM: picks 17-32 were garbage (the same player drafted again, then a crash). t32_draft_playoff_round() takes the round from the team manager (*0x0220805C) instead. Legacy's AHL has four divisions natively, so the NHL 14 / NHL 15 AHL fix is not needed.
+- A hand edit to the generated file; tools/nhl_t32_bagm.py re-applies it after nhl_t32_extract.py (idempotent).
+- Confirmed by the user (install_test, 26-27Extras 2026): draft order correct, 2027-28 starts.
+
+## #371 Quit dialog over fullscreen (libs/video/rsx_win32_close.h; port of NHL 15 #366)
+- The threaded "Quit the game?" dialog had the game window as its owner. Over the borderless fullscreen window it could open behind the game while already disabling it, and every later X / Alt+F4 / Escape was dropped: no popup, only Task Manager.
+- Now the dialog has no owner and is MB_TOPMOST, the window thread grants it the foreground first, and a repeated close request brings an open dialog to the front.
+- Smoke (install_test): the dialog opens on top while the game keeps running at 60 fps; a second close request raises it.
+
+## Release 1.0.7 (2026-12-09)
+- Version 1.0.6 -> 1.0.7 (nhl/port/app.rc, nhl/launcher/launcher.rc); nhl\build (release296 PGO) with the changes above and #370.
+- Ships nhl_d3dcompiler_47.dll beside NHLLegacy.exe (#370).
+
+## #372 Ice ads for team-pack leagues (nhl/port/nhl_hle.cpp, nhl_roster.cpp, hook in recompiled/ppu_recomp_020.cpp via tools/nhl_hooks_data.py; port of NHL 15 #333c; 2026-12-09)
+- Found in the 3-game parity check. The rink's centre-ice ads come from func_0021CB40 (r6 = league): a switch with ad sets for leagues 0-15; past 15 it falls through with none, so pack leagues (22-31) skated on blank ice spots.
+- Entry hook nhl_ice_ads_league: a league 22-31 asks with the stock league its pack names under [league] ice_ads = <0..15> (default 0, NHL). nhl_hooks_gen.py TAGS += [NHL-372]; nhl_hooks_data.py regenerated (58 entries); nhl_hooks.py --check: 58 present.
+- Smoke (install_test, 45 s): packs load, 60 presents/s. Not yet checked in a pack-league match.
+
+## #373 Pack kits when the source's jersey art differs from its team art (nhl/port/nhl_roster.cpp; port of NHL 14 [NHL-338]; 2026-12-09)
+- Converted / mod rosters can give a team different art ids for its logo and its jerseys (26-27Extras: LEM team art 143, jerseys 134). A pack team sourcing it asked for jersey / pant / sock files under the team art and drew solid blue (NHL 14, user 12-08: BAR).
+- g_art_jersey: on load, each pack art also records its source's wgjx LQDG jersey art ids (home / away first); nhl_teampack_art_override tries those when the team art has no such file.
+
+## #374 Uniform blocks by the jersey's id: [1_12_2], [1_12_2 Helmet], [1_12_2 Gloves] (nhl/port/nhl_roster.cpp, tools/nhl_equipment_ini.py, docs/TEAMPACKS.md; 2026-12-09, all three games)
+- User request (from a mod maker): "[FLA Variant 2 Reebok Jersey] is a lot more to type than 1_12_2". The id is the jersey's texture name (fe/ion/artassets/jerseys/jersey_<style>_<art>_<variant>.big): style 1 Reebok / 0 90s, art, variant.
+- equip_header: a first word <n>_<n>_<n> (or jersey_<n>_<n>_<n>) with nothing after it, or Jersey / Helmet / Gloves = that jersey's name block / equipment (era from the style, equipment variant = jersey variant + 1). tex_team_slot finds the team from wgjx (style, LQDG art, TccF variant) and logs "[teams] [1_12_3] = FLA home jersey, Reebok era"; an id not in the roster is logged and skipped. The long form still works.
+- nhl_equipment_ini.py writes jersey blocks as [<id> Jersey/Helmet/Gloves] with "; FLA Home jersey, Reebok era" (or "(1 of 2)"), a key to the three numbers at the top; old long-header values carry over to the new blocks (checked).
+- Checked: Legacy install_test ([1_12_3] named, [jersey_1_12_4 Helmet] applied, a bad item word and a missing id logged); NHL 15 install_test with 32 teams on ([1_12_3] named, [1_12_4 Gloves] resolved). NHL 14 source patched after its PGO build compiled nhl_roster.cpp (not built yet).

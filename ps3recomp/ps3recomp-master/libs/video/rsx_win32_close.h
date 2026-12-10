@@ -11,6 +11,15 @@
  * tripped the game's GPU fence watchdog (GFXERR / DumpGraphicsError). Now the
  * ticker keeps running under the dialog; OK posts RSX_WM_CLOSE_CONFIRMED back to
  * the window, which then closes the way it always did.
+ *
+ * [NHL local patch #366] The threaded dialog had the game window as its OWNER. Over
+ * the borderless fullscreen window it could open behind the game (a background
+ * thread may not take the foreground) while already having disabled its owner, and
+ * every later X / Alt+F4 / Escape was dropped as "a dialog is up": no popup, no way
+ * out but Task Manager. Now the threaded dialog has no owner and is MB_TOPMOST (above
+ * the fullscreen window, the game window stays enabled), the window thread grants it
+ * the foreground first, and a repeated close request brings a dialog that is already
+ * up to the front instead of being ignored.
  */
 #ifndef PS3RECOMP_RSX_WIN32_CLOSE_H
 #define PS3RECOMP_RSX_WIN32_CLOSE_H
@@ -22,31 +31,51 @@
 #define RSX_WM_CLOSE_CONFIRMED (WM_APP + 0x347)
 
 static volatile LONG s_rsx_close_asking = 0;   /* a dialog is up (one per backend) */
+static volatile DWORD s_rsx_close_tid = 0;     /* #366: the thread showing it */
 
-static int rsx_win32_close_dialog(HWND hwnd)
+static int rsx_win32_close_dialog(HWND owner)
 {
-    /* Cancel, Escape, closing the dialog, or an API failure keeps the game open. */
-    return MessageBoxA(hwnd,
+    /* Cancel, Escape, closing the dialog, or an API failure keeps the game open.
+     * #366: owner NULL (threaded) -> topmost, so it is never under the game. */
+    return MessageBoxA(owner,
         "Quit the game?\n\nAny unsaved progress will be lost.",
         "Confirm exit",
-        MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDOK;
+        MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND |
+        (owner ? 0u : (MB_TOPMOST))) == IDOK;
 }
 
 static DWORD WINAPI rsx_win32_close_thread(LPVOID arg)
 {
     HWND hwnd = (HWND)arg;
-    if (rsx_win32_close_dialog(hwnd))
+    s_rsx_close_tid = GetCurrentThreadId();
+    if (rsx_win32_close_dialog(NULL))
         PostMessageA(hwnd, RSX_WM_CLOSE_CONFIRMED, 0, 0);
+    s_rsx_close_tid = 0;
     InterlockedExchange(&s_rsx_close_asking, 0);
     return 0;
 }
 
+/* #366: the dialog thread's visible top-level window -> front */
+static BOOL CALLBACK rsx_win32_close_raise(HWND w, LPARAM unused)
+{
+    (void)unused;
+    if (!IsWindowVisible(w)) return TRUE;
+    SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    SetForegroundWindow(w);
+    return FALSE;
+}
+
 /* WM_CLOSE / Escape: ask, without blocking the caller. A second request while
- * the dialog is up is ignored (the dialog owns the input then anyway). */
+ * the dialog is up brings it to the front (#366: it used to be ignored). */
 static void rsx_win32_request_close(HWND hwnd)
 {
     HANDLE t;
-    if (InterlockedCompareExchange(&s_rsx_close_asking, 1, 0) != 0) return;
+    if (InterlockedCompareExchange(&s_rsx_close_asking, 1, 0) != 0) {
+        const DWORD tid = s_rsx_close_tid;
+        if (tid) EnumThreadWindows(tid, rsx_win32_close_raise, 0);
+        return;
+    }
+    AllowSetForegroundWindow(ASFW_ANY);   /* #366: this (foreground) thread lets the dialog take it */
     t = CreateThread(NULL, 64u * 1024, rsx_win32_close_thread, (LPVOID)hwnd, 0, NULL);
     if (t) { CloseHandle(t); return; }
     /* No thread: ask in place (blocks the pump while open, but still asks). */
@@ -55,5 +84,4 @@ static void rsx_win32_request_close(HWND hwnd)
     InterlockedExchange(&s_rsx_close_asking, 0);
 }
 #endif
-
-#endif /* PS3RECOMP_RSX_WIN32_CLOSE_H */
+#endif

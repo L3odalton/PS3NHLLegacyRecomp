@@ -579,3 +579,16 @@ extern "C" void nhl_hle_register(void)
     ps3_hle_register(0xC81CCF8Au, "cellSearchInitialize",       (void*)&nhl_cellSearchInitialize);
     ps3_hle_register(0xF80E31E5u, "cellMusicDecodeInitialize2", (void*)&nhl_cellMusicDecodeInitialize2);
 }
+
+/* [NHL-372] Ice ads of the added leagues (port of NHL 15 #333c). The rink's centre-ice ads come from
+ * func_0021CB40(r3 mode, r4 ice struct, r5 team, r6 league, r7 setting): a switch on the league writes the
+ * ad ids at struct + 0xC. Leagues 0-15 have ad sets; past 15 the switch falls through with no ads, so a
+ * pack league (22-31) skated on blank ice spots. Entry hook (recompiled/ppu_recomp_020.cpp, re-applied by
+ * tools/nhl_hooks.py): such a league asks with the stock league its pack names ([league] ice_ads = <0..15>,
+ * default 0, NHL). r26 = r6 only feeds that switch. */
+extern "C" int nhl_teampack_league_ads(unsigned id);   /* nhl_roster.cpp */
+extern "C" void nhl_ice_ads_league(ppu_context* ctx)
+{
+    const uint32_t lg = (uint32_t)ctx->gpr[6];
+    if (lg >= 22 && lg < 32) ctx->gpr[6] = (uint64_t)(uint32_t)nhl_teampack_league_ads(lg);
+}

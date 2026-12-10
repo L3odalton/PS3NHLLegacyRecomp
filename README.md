@@ -31,6 +31,9 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
   Saves load on both PC and Steam Deck.
 - **Steam Deck support** (via Proton). On a Steam Deck OLED matches run at **full speed**
   with the Low-end preset (v1.0.5, Skip repeated frames; about 88% without it).
+  Since v1.0.7 the game ships Microsoft's shader compiler (`nhl_d3dcompiler_47.dll`) and
+  loads it itself, because Proton's own compiler cannot build some of the game's shaders
+  (blue screen, issue #17).
 - **Movies**: the game's VP6 videos are decoded on the host through an FFmpeg bridge.
 - **Mods and roster packs**: drop a mod's `.zip`, folder or file on the launcher.
   Mods are applied in priority order, so the game's files are never modified.
@@ -59,7 +62,7 @@ Join our discord! https://discord.gg/UU9bpt4Qmx
   update are accepted. A European disc or update runs as the PAL edition, which asks for a
   language on first boot (English and several others), and saves under BLES02153.
 - **Quit prompt** (v1.0.5): Escape, Alt+F4 and the window's X ask before closing the game
-  (contributed by tanji).
+  (contributed by tanji). Since v1.0.7 it always opens on top of the fullscreen game.
 - **Audio follows your output device** (v1.0.5): switching the Windows output (headphones,
   speakers, a new headset) moves the game's sound without a restart (contributed by tanji).
 

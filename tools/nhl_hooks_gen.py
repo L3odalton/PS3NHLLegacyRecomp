@@ -26,7 +26,7 @@ WORK = os.path.normpath(os.path.join(HERE, '..'))
 sys.path.insert(0, HERE)
 import nhl_t32_extract as X   # noqa: E402
 
-TAGS = ('[NHL-332]', '[NHL-333]', '[NHL-334]', '[NHL-335]', '[#334]', '[NHL-338]', '[NHL-339]', '[NHL-OTRT]', '[NHL-GMC]')
+TAGS = ('[NHL-332]', '[NHL-333]', '[NHL-334]', '[NHL-335]', '[#334]', '[NHL-338]', '[NHL-339]', '[NHL-OTRT]', '[NHL-GMC]', '[NHL-372]')
 HEAD = re.compile(r'^void (func_[0-9A-F]{8})(_t32)?\(ppu_context\* ctx\) \{(\s+/\*.*\*/)?$')
 # [#338] A wrapped function: the working tree has the lifted body renamed to static func_X_game, after a
 # hand-written func_X (the wrapper) that calls it. The entry's 'wrap' holds the wrapper's lines.

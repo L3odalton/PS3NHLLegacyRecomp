@@ -484,6 +484,13 @@ int nhlr_widen(std::vector<uint8_t>& db, uint32_t dbsize, nhl_db_depth_fn depth,
     return db_widen_fields(db, dbsize, depth, user, widened);
 }
 void nhlr_fix_crcs(std::vector<uint8_t>& db, uint32_t dbsize) { db_fix_crcs(db, dbsize); }
+static int db_narrow_field(std::vector<uint8_t>& db, uint32_t dbsize, const char tname[4], const char fname[4], unsigned to, int* blocked);
+int nhlr_narrow(std::vector<uint8_t>& db, uint32_t dbsize, const char t[4], const char f[4], unsigned to, int* blocked)
+{
+    return db_narrow_field(db, dbsize, t, f, to, blocked);
+}
+/* [#355] Set while 32 teams are on (nhl_t32.cpp): a roster being saved, 30-team rosters' rights back to 5 bits. */
+int (*nhl_roster_save32)(std::vector<uint8_t>& db, uint32_t dbsize) = nullptr;
 int nhlr_pack(const uint8_t* f, std::vector<uint8_t>& db, uint32_t dbsize, uint8_t** out, size_t* out_n)
 {
     db_fix_crcs(db, dbsize);
@@ -668,6 +675,15 @@ int nhl_leagues_save(std::vector<uint8_t>& db, uint32_t dbsize)
  * If anything keeps a team id in a byte, slot 256 shows as slot 0. A -1 ("no team") is stored as
  * value + 1 (cPbu.team 0 = none, 252 = slot 251), so a wider field keeps every value as is. */
 extern "C" int nhl_more_teams = 0;
+/* [NHL-354] nhl_tid.h: a team id's high byte that our writers did not tag (stray padding read as high bits).
+ * Logged for the first 24 places, then every 1000th read, so the cause shows in a tester's log. */
+extern "C" void nhl_tid_stray(uint64_t at, uint32_t byte)
+{
+    static uint32_t seen[24]; static unsigned nseen = 0, total = 0;
+    total++;
+    for (unsigned i = 0; i < nseen; i++) if (seen[i] == (uint32_t)at) { if (total % 1000 == 0) printf("[teams] untagged team-id high byte: %u reads so far\n", total); return; }
+    if (nseen < 24) { seen[nseen++] = (uint32_t)at; printf("[teams] untagged team-id high byte 0x%02X at 0x%08X ignored (read as a stock team id)\n", byte, (uint32_t)at); fflush(stdout); }
+}
 extern "C" unsigned nhl_team_cap = 260, nhl_equip_cap = 6100;
 static const char* const kTeamFields[][2] = {
     { "cPbu", "BSXd" }, { "cPbu", "yNbZ" },   /* exhibitionplayerbiotable.team, .juniorteam (-1..254) */
@@ -922,7 +938,8 @@ static std::vector<PackTeam> g_pack_teams;
  * Jersey variant N wears equipment variant N + 1 (user, 11-28: "varient 0 is the universal ...
  * varient 1 in the db is attached to jersey_1_0_0"); era 0 (Reebok) = jersey style 1, era 1 (90s) =
  * style 0. Every brand row of that setup gets the colours. `variant` below = the EQUIPMENT variant. */
-struct PackEquip { std::string abbr, file, head, name; uint32_t eq = 0; int era = -1, variant = -1, loc = -1; uint32_t zone[9]; };
+struct PackEquip { std::string abbr, file, head, name; uint32_t eq = 0; int era = -1, variant = -1, loc = -1; uint32_t zone[9];
+                   int tex = -1; uint32_t tex_art = 0, tex_var = 0; /* [NHL-374] [<style>_<art>_<variant>] block: the jersey's texture id */ };
 static const uint32_t kItemJersey = 1;   /* [NHL-338] eq of a jersey name block ([BOS Home Reebok Jersey] name = ...) */
 static const char* const kLocNames[7] = { "home", "away", "alt", "2006-07 home", "2006-07 away", "2006-07 2nd home", "vintage" };
 static const char* const kHelmetZones[3] = { "main", "strap", "logo" };
@@ -936,6 +953,27 @@ static bool equip_header(const std::string& sec, PackEquip& e, std::string& err)
         size_t q = sec.find(' ', p); if (q == std::string::npos) q = sec.size();
         if (q > p) w.push_back(sec.substr(p, q - p));
         p = q;
+    }
+    /* [NHL-374] The jersey's texture id instead of team / setup / era (user request 12-09: "[FLA Variant 2 Reebok
+     * Jersey] is a lot more to type than 1_12_2"): [1_12_2] or [1_12_2 Jersey] = that jersey's name block,
+     * [1_12_2 Helmet] / [1_12_2 Gloves] = the equipment it wears. jersey_1_12_2 works too. style 1 = Reebok
+     * (era 0), style 0 = 90s (era 1); jersey variant N wears equipment variant N + 1. */
+    if (!w.empty() && w.size() <= 2) {
+        std::string id = w[0];
+        if (id.compare(0, 7, "jersey_") == 0) id = id.substr(7);
+        unsigned s = 0, a = 0, v = 0; int n = 0;
+        if (!id.empty() && id[0] >= '0' && id[0] <= '9' && sscanf(id.c_str(), "%u_%u_%u%n", &s, &a, &v, &n) == 3 && n == (int)id.size()) {
+            const std::string item = w.size() == 2 ? w[1] : "jersey";
+            if (item == "helmet" || item == "helmets") e.eq = 8;
+            else if (item == "gloves" || item == "glove") e.eq = 5;
+            else if (item == "jersey" || item == "jerseys") e.eq = kItemJersey;
+            else { err = "'" + item + "' after a jersey id is not Jersey, Helmet or Gloves"; return true; }
+            e.tex = (int)s; e.tex_art = a; e.tex_var = v;
+            e.era = s == 1 ? 0 : s == 0 ? 1 : (int)s;
+            e.variant = (int)v + 1;
+            for (int z = 0; z < 9; z++) e.zone[z] = 0xFFFFFFFFu;
+            return true;
+        }
     }
     if (w.size() < 2) return false;
     const std::string item = w.back();
@@ -976,6 +1014,7 @@ static uint64_t jersey_key(uint32_t style, uint32_t art, uint32_t variant) { ret
 struct PackPlayer { std::string team, first, last; int no = 0, pos = 5, hand = 0, age = 25, country = -1, role = 0, ovr = -1; };
 static std::vector<PackPlayer> g_pack_players;
 static std::string g_pack_league_names[32];
+static int g_pack_league_ads[32] = {};   /* [NHL-372] stock league whose ice ads a pack league shows (nhl_hle.cpp) */
 extern "C" void ps3_fs_translate(const char* guest, char* out, size_t cap);
 extern "C" uint8_t* vm_base;
 
@@ -1125,6 +1164,10 @@ static void pack_read(const std::string& path, const std::string& fname)
         if (sec == "league") {
             if (k == "id") league_id = n;
             else if (k == "name" && league_id >= 22 && league_id < 32) g_pack_league_names[league_id] = v.substr(0, 30);
+            else if ((k == "ice_ads" || k == "iceads") && league_id >= 22 && league_id < 32) {   /* [NHL-372] NHL 15 #333c */
+                if (!v.empty() && v.find_first_not_of("0123456789") == std::string::npos && n >= 0 && n <= 15) g_pack_league_ads[league_id] = n;
+                else printf("[teams] pack %s: [league] ice_ads = '%s': a stock league 0-15 (0 NHL, 1 AHL)\n", fname.c_str(), v.c_str());
+            }
             else if (k == "source" && !v.empty()) pack_src = n;   /* [NHL-336] the pack's default source */
         } else if (in_team) {
             if (k == "slot") t.slot = n;
@@ -1216,6 +1259,11 @@ extern "C" int nhl_teampacks_on = 0;
  * is answered with the source team's file (same name, its art id), copied out of
  * cacherender.big / nocacherender.big once into %TEMP%\NHLLegacy_teampacks. */
 static std::vector<std::pair<uint32_t, uint32_t>> g_art_map;   /* pack art -> source team art */
+/* [NHL-338] pack art -> the source team's jersey art ids (wgjx LQDG of its home / away rows) where they differ
+ * from its team art: a converted Legacy roster can have them apart (26-27Extras: LEM is team art 143, its
+ * jerseys art 134). The game asks the jersey / pant / sock / name files under the pack art id; when the
+ * source's team art has none of them (BAR drew blue), its jersey art's are tried. Ported from NHL 14. */
+static std::vector<std::pair<uint32_t, std::vector<uint32_t>>> g_art_jersey;
 static std::vector<std::pair<uint32_t, uint32_t>> g_art_plain; /* [NHL-336] pack art -> plain colour 0xRRGGBB */
 static std::set<std::string> g_plain_off;                       /* [NHL-336i] placeholder files a pack maker deleted (rendering/...) */
 struct EbFile { const std::string* big; uint64_t off; uint32_t size; };
@@ -1576,7 +1624,9 @@ extern "C" int nhl_teampack_art_override(const char* guest, char* out, size_t ca
 {
     if (g_art_map.empty()) return 0;
     const char* r = strstr(guest, "/rendering/");
-    if (!r || (strncmp(guest, "/dev_hdd0/game/BLUS31540/USRDIR/", 32) != 0 && strncmp(guest, "/dev_hdd1/cache/BLUS31540/", 26) != 0)) return 0;
+    /* hdd1: the system cache. Since PR #13 the game gets /dev_hdd1 as its cache mount (like RPCS3), so its
+     * requests are /dev_hdd1/rendering/..; the old /dev_hdd1/cache/BLUS31540/.. form still maps there too. */
+    if (!r || (strncmp(guest, "/dev_hdd0/game/BLUS31540/USRDIR/", 32) != 0 && strncmp(guest, "/dev_hdd1/", 10) != 0)) return 0;
     const std::string rel(r + 1);
     /* numeric name tokens (between '_' / '.' / the folder) that are pack art ids -> the source's */
     const size_t base = rel.rfind('/') + 1;
@@ -1618,6 +1668,26 @@ extern "C" int nhl_teampack_art_override(const char* guest, char* out, size_t ca
     eb_index_locked();
     if (g_eb_state != 1 || eb_find(rel)) return 0;   /* the game has its own file: keep it */
     const EbFile* e = eb_find(alt);
+    if (!e) {   /* [NHL-338] the source's jersey art ids (other than its team art) */
+        for (const auto& j : g_art_jersey) {
+            if (j.first != pack_art) continue;
+            for (uint32_t ja : j.second) {
+                if (std::to_string(ja).size() != std::to_string(pack_art).size()) continue;   /* rename_art keeps lengths */
+                std::string a2 = rel.substr(0, base);
+                for (size_t p = 0; p <= name.size(); ) {
+                    size_t q = name.find_first_of("_.", p);
+                    if (q == std::string::npos) q = name.size();
+                    std::string tok = name.substr(p, q - p);
+                    if (tok == std::to_string(pack_art)) tok = std::to_string(ja);
+                    a2 += tok;
+                    if (q < name.size()) a2 += name[q];
+                    p = q + 1;
+                }
+                if ((e = eb_find(a2)) != nullptr) { alt = a2; src_art = ja; break; }
+            }
+            break;
+        }
+    }
     if (!e) return 0;
     std::error_code ec;
     const std::filesystem::path tmp = std::filesystem::temp_directory_path(ec);
@@ -1747,6 +1817,7 @@ extern "C" int nhl_pack_tree_info(int league, NhlPackTree* out)
 
 /* A pack's name for league 22..31 (nullptr: none); [game] league_names wins (nhl_t32.cpp). */
 extern "C" const char* nhl_teampack_league_name(unsigned id) { return id < 32 && !g_pack_league_names[id].empty() ? g_pack_league_names[id].c_str() : nullptr; }
+extern "C" int nhl_teampack_league_ads(unsigned id) { return id < 32 ? g_pack_league_ads[id] : 0; }   /* [NHL-372] nhl_hle.cpp */
 extern "C" void nhl_teampacks_boot(void)
 {
     /* [NHL-336] test hook: NHL_PLAIN_TEST=<in.rpsgl>|<out.rpsgl>|<RRGGBB> runs the plain-art rewrite on one file */
@@ -1866,11 +1937,16 @@ static void str_put(std::vector<uint8_t>& db, const TabRef& T, uint8_t* row, con
 }
 
 /* Rows of `tname` holding `from` in `fname` (counted, for the room check). */
-static uint32_t count_rows(const std::vector<uint8_t>& db, uint32_t dbsize, const char tname[4], const char fname[4], uint32_t from)
+static uint32_t count_rows(const std::vector<uint8_t>& db, uint32_t dbsize, const char tname[4], const char fname[4], uint32_t from,
+                           const char* only = nullptr, uint32_t only_val = 0)   /* = clone_rows' `only` filter */
 {
-    TabRef T; uint32_t off = 0, bits = 0, n = 0;
+    TabRef T; uint32_t off = 0, bits = 0, ooff = 0, obits = 0, n = 0;
     if (!tab_ref(db, dbsize, tname, T) || !tab_field(db, T, fname, off, bits)) return 0;
-    for (uint32_t r = 0; r < T.cnt; r++) n += row_get(&db[T.rows + (size_t)r * T.recb], off, bits) == from;
+    if (only && !tab_field(db, T, only, ooff, obits)) return 0;
+    for (uint32_t r = 0; r < T.cnt; r++) {
+        const uint8_t* row = &db[T.rows + (size_t)r * T.recb];
+        n += row_get(row, off, bits) == from && (!only || row_get(row, ooff, obits) == only_val);
+    }
     return n;
 }
 
@@ -2300,6 +2376,34 @@ static int pack_set_equip_colors(std::vector<uint8_t>& db, uint32_t dbsize)
     return changed;
 }
 
+/* [NHL-374] The team slot that has the jersey <style>_<art>_<variant> (wgjx), -1 if none. */
+static int tex_team_slot(const std::vector<uint8_t>& db, uint32_t dbsize, const PackEquip& e)
+{
+    TabRef J;
+    uint32_t jt = 0, jtb = 0, js = 0, jsb = 0, jv = 0, jvb = 0, ja = 0, jab = 0;
+    if (!tab_ref(db, dbsize, "wgjx", J) || !tab_field(db, J, "gXCm", jt, jtb) || !tab_field(db, J, "RLVc", js, jsb) ||
+        !tab_field(db, J, "TccF", jv, jvb) || !tab_field(db, J, "LQDG", ja, jab)) return -1;
+    for (uint32_t r = 0; r < J.cnt; r++) {
+        const uint8_t* row = &db[J.rows + (size_t)r * J.recb];
+        if ((int)row_get(row, js, jsb) == e.tex && row_get(row, ja, jab) == e.tex_art && row_get(row, jv, jvb) == e.tex_var) {
+            const int slot = (int)row_get(row, jt, jtb);
+            /* the log says whose jersey the id is: "[1_12_2 jersey] = FLA home jersey, Reebok era" */
+            TabRef T;
+            uint32_t ao = 0, ab = 0, jl = 0, jlb = 0;
+            std::string abbr = "team " + std::to_string(slot);
+            if (tab_ref(db, dbsize, "ttOk", T) && tab_field(db, T, "RPbr", ao, ab) && (uint32_t)slot < T.cnt) {
+                const uint8_t* tr = &db[T.rows + (size_t)slot * T.recb];
+                abbr.assign((const char*)tr + ao / 8, strnlen((const char*)tr + ao / 8, ab / 8));
+            }
+            const uint32_t loc = tab_field(db, J, "gZuU", jl, jlb) ? row_get(row, jl, jlb) : 99;
+            printf("[teams] [%s] = %s %s jersey, %s era\n", e.head.c_str(), abbr.c_str(), loc < 7 ? kLocNames[loc] : "other",
+                   e.tex == 1 ? "Reebok" : e.tex == 0 ? "90s" : "other");
+            return slot;
+        }
+    }
+    return -1;
+}
+
 /* [NHL-337] The equipment blocks (PackEquip) onto vbHh, every load. Order: the general blocks first,
  * the most specific last (team < era < setup < setup + era). A setup a team has a jersey for but no
  * equipment row gets one (a copy of its variant-0 row of that era) when the table has room. A zone is
@@ -2331,6 +2435,10 @@ static int pack_equip_apply(std::vector<uint8_t>& db, uint32_t dbsize)
     std::string teams;
     for (const PackEquip* e : order) {
         int slot = -1;
+        if (e->tex >= 0) {   /* [NHL-374] the team that has this jersey */
+            slot = tex_team_slot(db, dbsize, *e);
+            if (slot < 0) { printf("[teams] pack %s: [%s]: no jersey %d_%u_%u in this roster\n", e->file.c_str(), e->head.c_str(), e->tex, e->tex_art, e->tex_var); continue; }
+        }
         for (uint32_t s = 0; s < T.cnt && slot < 0; s++) {
             const uint8_t* row = &db[T.rows + (size_t)s * T.recb];
             if (_stricmp(std::string((const char*)row + ao / 8, strnlen((const char*)row + ao / 8, ab / 8)).c_str(), e->abbr.c_str()) == 0) slot = (int)s;
@@ -2435,6 +2543,11 @@ static void pack_jersey_names(const std::vector<uint8_t>& db, uint32_t dbsize)
         !tab_field(db, J, "gZuU", jl, jlb) || !tab_field(db, J, "LQDG", ja, jab)) { printf("[teams] jersey names: tables not found\n"); return; }
     for (const auto& e : g_pack_jerseys) {   /* file order: a later block for the same jersey wins */
         int slot = -1;
+        if (e.tex >= 0) {   /* [NHL-374] [1_12_2]: that jersey */
+            if (tex_team_slot(db, dbsize, e) < 0) printf("[teams] pack %s: [%s]: no jersey %d_%u_%u in this roster\n", e.file.c_str(), e.head.c_str(), e.tex, e.tex_art, e.tex_var);
+            else g_jersey_text[jersey_key((uint32_t)e.tex, e.tex_art, e.tex_var)] = e.name;
+            continue;
+        }
         for (uint32_t s = 0; s < T.cnt && slot < 0; s++) {
             const uint8_t* row = &db[T.rows + (size_t)s * T.recb];
             if (_stricmp(std::string((const char*)row + ao / 8, strnlen((const char*)row + ao / 8, ab / 8)).c_str(), e.abbr.c_str()) == 0) slot = (int)s;
@@ -2624,6 +2737,24 @@ static int teampacks_apply_rows(std::vector<uint8_t>& db, uint32_t dbsize)
             bool have = false;
             for (auto& m : g_art_map) if (m.first == t.art) { m.second = sa; have = true; }
             if (!have && sa != t.art) g_art_map.push_back({ t.art, sa });
+            /* [NHL-338] the source's jersey art ids, home / away first */
+            std::vector<uint32_t> ja;
+            TabRef W;
+            uint32_t wt = 0, wtb = 0, wa = 0, wab = 0, wm = 0, wmb = 0;
+            if (tab_ref(db, dbsize, "wgjx", W) && tab_field(db, W, "gXCm", wt, wtb) && tab_field(db, W, "LQDG", wa, wab)) {
+                const bool hm = tab_field(db, W, "MSFy", wm, wmb);
+                for (int pass = 0; pass < 2; pass++)
+                    for (uint32_t r = 0; r < W.cnt; r++) {
+                        const uint8_t* row = &db[W.rows + (size_t)r * W.recb];
+                        if (row_get(row, wt, wtb) != t.src) continue;
+                        if (hm && (row_get(row, wm, wmb) == 1) != (pass == 0)) continue;
+                        const uint32_t a = row_get(row, wa, wab);
+                        if (a != sa && a != t.art && std::find(ja.begin(), ja.end(), a) == ja.end()) ja.push_back(a);
+                    }
+            }
+            bool hj = false;
+            for (auto& m : g_art_jersey) if (m.first == t.art) { m.second = ja; hj = true; }
+            if (!hj && !ja.empty()) g_art_jersey.push_back({ t.art, ja });
             if (t.plain != 0xFFFFFFFFu) {
                 bool hp = false;
                 for (auto& m : g_art_plain) if (m.first == t.art) { m.second = t.plain; hp = true; }
@@ -2650,7 +2781,8 @@ static int teampacks_apply_rows(std::vector<uint8_t>& db, uint32_t dbsize)
         add.push_back(&t);
         top = std::max(top, t.slot + 1);
         need_ro += count_rows(db, dbsize, "ulGe", "BSXd", t.src);
-        need_je += count_rows(db, dbsize, "wgjx", "gXCm", t.src);
+        need_je += count_rows(db, dbsize, "wgjx", "gXCm", t.src, "MSFy", 1);   /* what clone_rows copies below (home / away), not every
+                                                                                  jersey: KHL + Example on a 32-team roster asked 877+165/1000 */
         need_eq += count_rows(db, dbsize, "vbHh", "BSXd", t.src + 1);
     }
     if (add.empty()) { if (kept) printf("[teams] packs: %d team(s) already in the roster\n", kept); return 0; }
@@ -2793,6 +2925,7 @@ static const uint32_t kRoomJersey = 0x01ACE7D8u;     /* {123, 749}  stockteamjer
 static const uint32_t kRoomSched  = 0x01ACE780u;     /* {97, 1291} nhlfutureschedule (byED), {98, 1291}
                                                         nhlschedule (ihmS); 1345 with 32 teams (nhl_t32.cpp) */
 static const unsigned kStockCap = 749, kMoreCap = 1000;   /* kMoreCap = the RPCS3 patch's value */
+static const unsigned kJerseyPerPackTeam = 4;              /* 2 copied (home / away) + spare */
 static const unsigned kStockSched = 1291;
 static bool g_hooked = false;
 
@@ -2894,7 +3027,8 @@ static int hook_transform(const unsigned char* in, size_t n, int writing, unsign
             caps[i] = c > kStockSched && r <= kStockSched ? kStockSched : c;
         }
     } else { caps[0] = room_cap(kRoomJersey); caps[1] = room_cap(kRoomSched + 8); caps[2] = room_cap(kRoomSched); }
-    if ((!writing && (nhl_roster_convert || nhl_roster_names || !g_pack_equip.empty() || !g_pack_jerseys.empty() || !g_team_edits.empty())) || nhl_more_leagues || nhl_more_teams) {   /* [#330-#333] fit, league
+    if ((!writing && (nhl_roster_convert || nhl_roster_names || !g_pack_equip.empty() || !g_pack_jerseys.empty() || !g_team_edits.empty())) ||
+        (writing && nhl_roster_save32) || nhl_more_leagues || nhl_more_teams) {   /* [#330-#333] fit, league
                                                                          fields, stock team names, the season converter */
         std::vector<uint8_t> db; uint32_t dbsize = 0;
         if (!roster_db(in, n, db, dbsize)) { printf("[roster] %s: not converted (%s)\n", what, nhl_roster_last_error); return 0; }
@@ -2907,6 +3041,7 @@ static int hook_transform(const unsigned char* in, size_t n, int writing, unsign
             }
         }
         if (writing) {
+            if (nhl_roster_save32 && nhl_roster_save32(db, dbsize) > 0) changed = 1;   /* [#355] */
             if (nhl_more_leagues && nhl_leagues_save(db, dbsize) > 0) changed = 1;
             if (nhl_more_teams && nhl_teams_save(db, dbsize) > 0) changed = 1;
         } else {
@@ -2950,7 +3085,9 @@ extern "C" void nhl_roster_boot(void)
         printf("[boot] more jersey slots: unexpected room table {%u, %u} {%u, %u}, left as is\n", id, cap, s1, s2);
         return;   /* not the 1.01 program: no resizing either */
     }
-    if (on) put_be32(vm_base + kRoomJersey + 4, kMoreCap);
+    /* team packs (nhl_teampacks_boot ran first): each pack team adds its home / away jerseys, so
+     * the room grows with them (KHL + Example League on a 32-team roster: 877 + 78) */
+    if (on) put_be32(vm_base + kRoomJersey + 4, kMoreCap + kJerseyPerPackTeam * (unsigned)g_pack_teams.size());
     if (const char* s = getenv("NHL_SCHEDULE_ROWS")) {
         const unsigned rows = (unsigned)strtoul(s, nullptr, 10);
         if (rows >= 1291 && rows <= 4000) {

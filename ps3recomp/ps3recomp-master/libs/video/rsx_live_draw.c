@@ -102,6 +102,7 @@ static volatile long g_ld_ps1_vram_ready = 0;
 #include <d3d12sdklayers.h>
 #include <dxgi1_4.h>
 #include <d3dcompiler.h>
+#include "rsx_d3dcompiler_load.h"   /* #370 (NHL 15 #367) */
 #include "rsx_vertex_formats.h"
 #include <sys/stat.h>
 
