@@ -190,6 +190,23 @@ HOOKS += [
     },
 ]
 
+# Online league: player/update/skaters|goalies (func_00259C84) sizes its request buffer as 5120 bytes per player
+# (0x00259E10-0x00259E34: the list's length / 0x22C, then * 1024 + * 4096). Goalie records with a few seasons of
+# career data are over 5 KiB: an update of two goalies (a player changing teams) went out cut at 10239 bytes, and
+# the end-of-advance update of every goalie was 153119 of its 153600 bytes (2017-18). 8 KiB per player.
+HOOKS += [
+    {
+        "name": "PLAYERS-UPDATE-BUFFER",
+        "marker": "[NHL-PLAYERSBUF]",
+        "func": "void func_00259C84(ppu_context* ctx) {",
+        "before_func": "",
+        "edits": [
+            ("ctx->gpr[28] = (int64_t)(int32_t)ctx->gpr[28];",
+             "        ctx->gpr[28] = (int64_t)(int32_t)((int32_t)ctx->gpr[28] / 5120 * 8192);   /* [NHL-PLAYERSBUF] hand-added: request buffer 5120 -> 8192 bytes per player, goalie records over 5 KiB were cut */"),
+        ],
+    },
+]
+
 # Online league: rookies/list (func_00214184, sent by func_01723FD0, which allocates its "ResponseBuffer" with the
 # size it is given) reads the reply into 0x32000 bytes (200 KiB, about 1200 rookies). The draft class of the game's
 # own junior pool, as offline, is about 1390 rookies (230 KiB): the request failed on draft day and the client went
