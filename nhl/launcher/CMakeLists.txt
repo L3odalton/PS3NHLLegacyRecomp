@@ -17,6 +17,7 @@ add_executable(NHLLauncher WIN32
     launcher.rc
     bug_report.cpp
     installer.cpp
+    stock_roster.cpp
     mod_import.cpp
     iso9660.cpp
     pkg.cpp

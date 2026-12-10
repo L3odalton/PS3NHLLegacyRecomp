@@ -918,3 +918,51 @@ User chose the full group build (not the Norway-group hack).
 ## Release 1.0.6 (2026-12-07)
 - Version 1.0.5 -> 1.0.6 (nhl/port/app.rc, nhl/launcher/launcher.rc). PGO build (release296.profdata) with #351-#356.
 - Smoke test: Play Now match via PAD_AUTOPRESS for 170 s, 60 steps/s, caches opened through /dev_hdd1.
+
+## #370 GitHub issue #17 (Linux / Steam Deck blue screen + audio glitching): Microsoft's HLSL compiler shipped beside the exe (libs/video/rsx_d3dcompiler_load.h, rsx_d3d12_backend.c, rsx_live_draw.c; port of NHL 15 #367)
+- Reporter's log (game_20261208_222446, Steam Deck, RADV VANGOGH): "[FP] PS compile FAIL ... E5005: Method 'CalculateLevelOfDetail' is not defined on type 'Texture2D<float4>'". Proton's d3dcompiler_47 is Wine's builtin (vkd3d-shader), which lacks that method, so every #240 / #245 shader failed -> full-screen blue frames. Failed compiles were retried every frame ([HZ] "PS fxc 1491/806ms", 4-14 presents/s, render_frame ~1 s per second) -> the game ran far below speed and the audio broke up.
+- Fix: NHL 15's rsx_d3dcompiler_load.h, unchanged: D3DCompile / D3DCreateBlob go through nhl_d3dcompiler_47.dll (Windows SDK Redist\D3D\x64 d3dcompiler_47.dll 10.0.26100.7705, MD5 19E527A3...) loaded by full path from the exe's folder; Wine has no builtin of that name, so no launch option is needed. Missing DLL / NHL_D3DCOMPILER=system: the linked import as before. Under Wine Microsoft's output is cached in shadercache/fxc_cache_ms.bin, so an old vkd3d fxc_cache.bin is never reused.
+- NHL 15's #364 / #365 Wine HLSL rewrites were NOT ported (they only matter without the DLL).
+- Build OK (nhl\build, build_370.log). PC smoke (install_test, 50 s): "[D3DC] HLSL compiler: nhl_d3dcompiler_47.dll (Microsoft)", fxc_cache.bin loaded, 60 presents/s. Installed in install_test with nhl_d3dcompiler_47.dll (old exe NHLLegacy_pre370.exe). NOT YET TESTED under Proton.
+- Release: the DLL must ship beside NHLLegacy.exe (dist + README credit, as NHL 15). NHL 14 and NHL 15 already have it.
+
+## Stock roster save (launcher installer.cpp ensure_stock_roster; 2026-12-08)
+- With "own roster" and no roster save, the game plays the disc's nhlng.db untouched: the roster patches (team packs, 32-team convert, more leagues, jersey slots) only run when a roster SAVE loads, so pack leagues / the 32-team season "vanished" (found on NHL 14 when a mod roster was switched off).
+- Fix: on the own-roster paths of apply_roster, if there is no <title>02xx save and 32 teams, more leagues or an enabled mod with USRDIR\teampacks is on, the launcher writes the disc's nhlng.db into the save layout as <title>0200.
+- Check first when pack leagues / the 32-team season vanish: the game log's `[roster] load` line.
+
+## GitHub issue #14: update folder with a rewritten PARAM.SFO (launcher installer.cpp; 2026-12-09)
+- RPCS3 setups and community patches can rewrite the update's PARAM.SFO (another SHA-1), and the install stopped. PARAM.SFO is now taken as it is when it still names the game's title id and APP_VER 01.01; the game files keep their exact checks.
+
+## #369 GitHub issue #16: Be a Pro / create-player portraits grey (libs/video/rsx_d3d12_backend.c; 2026-12-09)
+- The portraits are screenshots: the game copies the shown frame out of a display buffer (NV3089), crops the head (256x256) and body (268x375) and PNG-encodes them into the save. The frame only existed GPU-side, so every portrait made in the port was flat grey (bio "mini face", "Destined for Greatness" billboard).
+- Fix: disp_blit_src(): before a copy out of a display buffer, the pending batch is rendered into the #132 keep copy without presenting (the game draws the portrait frame and copies it without showing it), then read back to guest memory. NHL_DISP_READBACK=0 = off. Rare (create / edit player only).
+- Confirmed in game in NHL Legacy, NHL 14 and NHL 15. Players created before the fix keep their grey PNG until re-captured.
+## [NHL-T32 bagm] Be a GM with 32 teams: draft order (nhl/port/nhl_t32_funcs.cpp via tools/nhl_t32_bagm.py; 2026-12-09)
+- The draft (func_003C5FC4_t32) splits teams by the standings query's column 137 (playoff round), which read 0 for every team in Be a GM: picks 17-32 were garbage (the same player drafted again, then a crash). t32_draft_playoff_round() takes the round from the team manager (*0x0220805C) instead. Legacy's AHL has four divisions natively, so the NHL 14 / NHL 15 AHL fix is not needed.
+- A hand edit to the generated file; tools/nhl_t32_bagm.py re-applies it after nhl_t32_extract.py (idempotent).
+- Confirmed by the user (install_test, 26-27Extras 2026): draft order correct, 2027-28 starts.
+
+## #371 Quit dialog over fullscreen (libs/video/rsx_win32_close.h; port of NHL 15 #366)
+- The threaded "Quit the game?" dialog had the game window as its owner. Over the borderless fullscreen window it could open behind the game while already disabling it, and every later X / Alt+F4 / Escape was dropped: no popup, only Task Manager.
+- Now the dialog has no owner and is MB_TOPMOST, the window thread grants it the foreground first, and a repeated close request brings an open dialog to the front.
+- Smoke (install_test): the dialog opens on top while the game keeps running at 60 fps; a second close request raises it.
+
+## Release 1.0.7 (2026-12-09)
+- Version 1.0.6 -> 1.0.7 (nhl/port/app.rc, nhl/launcher/launcher.rc); nhl\build (release296 PGO) with the changes above and #370.
+- Ships nhl_d3dcompiler_47.dll beside NHLLegacy.exe (#370).
+
+## #372 Ice ads for team-pack leagues (nhl/port/nhl_hle.cpp, nhl_roster.cpp, hook in recompiled/ppu_recomp_020.cpp via tools/nhl_hooks_data.py; port of NHL 15 #333c; 2026-12-09)
+- Found in the 3-game parity check. The rink's centre-ice ads come from func_0021CB40 (r6 = league): a switch with ad sets for leagues 0-15; past 15 it falls through with none, so pack leagues (22-31) skated on blank ice spots.
+- Entry hook nhl_ice_ads_league: a league 22-31 asks with the stock league its pack names under [league] ice_ads = <0..15> (default 0, NHL). nhl_hooks_gen.py TAGS += [NHL-372]; nhl_hooks_data.py regenerated (58 entries); nhl_hooks.py --check: 58 present.
+- Smoke (install_test, 45 s): packs load, 60 presents/s. Not yet checked in a pack-league match.
+
+## #373 Pack kits when the source's jersey art differs from its team art (nhl/port/nhl_roster.cpp; port of NHL 14 [NHL-338]; 2026-12-09)
+- Converted / mod rosters can give a team different art ids for its logo and its jerseys (26-27Extras: LEM team art 143, jerseys 134). A pack team sourcing it asked for jersey / pant / sock files under the team art and drew solid blue (NHL 14, user 12-08: BAR).
+- g_art_jersey: on load, each pack art also records its source's wgjx LQDG jersey art ids (home / away first); nhl_teampack_art_override tries those when the team art has no such file.
+
+## #374 Uniform blocks by the jersey's id: [1_12_2], [1_12_2 Helmet], [1_12_2 Gloves] (nhl/port/nhl_roster.cpp, tools/nhl_equipment_ini.py, docs/TEAMPACKS.md; 2026-12-09, all three games)
+- User request (from a mod maker): "[FLA Variant 2 Reebok Jersey] is a lot more to type than 1_12_2". The id is the jersey's texture name (fe/ion/artassets/jerseys/jersey_<style>_<art>_<variant>.big): style 1 Reebok / 0 90s, art, variant.
+- equip_header: a first word <n>_<n>_<n> (or jersey_<n>_<n>_<n>) with nothing after it, or Jersey / Helmet / Gloves = that jersey's name block / equipment (era from the style, equipment variant = jersey variant + 1). tex_team_slot finds the team from wgjx (style, LQDG art, TccF variant) and logs "[teams] [1_12_3] = FLA home jersey, Reebok era"; an id not in the roster is logged and skipped. The long form still works.
+- nhl_equipment_ini.py writes jersey blocks as [<id> Jersey/Helmet/Gloves] with "; FLA Home jersey, Reebok era" (or "(1 of 2)"), a key to the three numbers at the top; old long-header values carry over to the new blocks (checked).
+- Checked: Legacy install_test ([1_12_3] named, [jersey_1_12_4 Helmet] applied, a bad item word and a missing id logged); NHL 15 install_test with 32 teams on ([1_12_3] named, [1_12_4 Gloves] resolved). NHL 14 source patched after its PGO build compiled nhl_roster.cpp (not built yet).

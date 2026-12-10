@@ -81,6 +81,7 @@ python -I tools\nhl_t32_lift.py nhl\t32\t32_patch.json nhl\t32\patched
 python -I tools\nhl_ppu_flags.py "nhl\t32\baseline\recompiled\ppu_recomp_*.cpp"
 python -I tools\nhl_ppu_flags.py "nhl\t32\patched\recompiled\ppu_recomp_*.cpp"
 python -I tools\nhl_t32_extract.py
+python -I tools\nhl_t32_bagm.py
 python -I tools\nhl_spu_lift.py
 python -I tools\nhl_hooks.py
 python -I tools\nhl_hooks.py --check
@@ -103,6 +104,10 @@ The steps do this:
   - it puts a switch line into each stock function: the copy runs while 32 teams is on.
 
   Each lift takes about as long as the main one.
+- `nhl_t32_bagm.py` adds the Be a GM 32-team draft fix to `nhl/port/nhl_t32_funcs.cpp`: the
+  draft's playoff round comes from the team manager when the standings query reads 0
+  (without it the draft order is garbage and Be a GM crashes with 32 teams on). It changes
+  nothing when the fix is already in.
 - `nhl_spu_lift.py` lifts the Job Manager stage-0 kernel, the 56 SPU programs and the
   360 jobs into `nhl/port/spu/`. It then runs `nhl_spu_dual.py` to write the AVX2 twin
   into `nhl/port/spu_avx2/`. This takes a few minutes. `docs/notes/SPU_RECON.md` explains
@@ -166,6 +171,11 @@ The install folder also needs, beside the exes (the release zip has both):
 - `SDL3.dll` (optional, the official x64 build from github.com/libsdl-org/SDL releases;
   the release zip ships 3.4.20). It handles controllers that are neither XInput nor
   DualSense/DS4. Without it those pads are not seen; everything else works.
+- `nhl_d3dcompiler_47.dll` - Microsoft's HLSL compiler, the Windows SDK's
+  `Redist\D3D\x64\d3dcompiler_47.dll` renamed. The game loads it by full path so Proton
+  (Linux / Steam Deck) uses it instead of its own vkd3d-shader compiler, which cannot build
+  some of the game's shaders (blue screen, LOCAL_PATCHES #370). On Windows it is the same
+  compiler as the system's.
 
 For development:
 - `tools\run_nhl.ps1` boots `nhl\build\NHLLegacy.exe` against a sandboxed VFS under
@@ -182,6 +192,7 @@ For development:
 | `tools/nhl_spu_lift.py` / `nhl_spu_dual.py` | SPU lift and AVX2 twin generation |
 | `tools/nhl_restore_preamble.py` | Restores the hand-written `ppu_recomp.h` preamble |
 | `tools/nhl_t32_lift.py`, `nhl_t32_extract.py` | The 32-team lift and its function copies (#329) |
+| `tools/nhl_t32_bagm.py` | Be a GM 32-team draft fix in the function copies (run after the extract) |
 | `tools/nhl_hooks_gen.py` | Maintainers: rewrites `nhl_hooks_data.py` after a hook is changed by hand in the lifted code |
 | `tools/nhl_t32_schedules.py`, `nhl_t32_ahl_schedules.py`, `nhl_t32_sched_inc.py` | Fetch the real NHL / AHL calendars into `nhl/t32/*.json` and turn them into `nhl/port/nhl_t32_sched.inc` (both already in the repo) |
 | `tools/nhl_teampack_logos.py` | Team packs: one image per team -> the game's five logo files ([docs/TEAMPACKS.md](docs/TEAMPACKS.md)) |

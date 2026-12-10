@@ -38,6 +38,7 @@
 #include <dxgi1_4.h>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
+#include "rsx_d3dcompiler_load.h"   /* #370 (NHL 15 #367): Microsoft's HLSL compiler under Wine too */
 #include <io.h>   /* _chsize_s, _fileno: #123 shader cache file */
 
 /* We need these GUIDs — define them here to avoid uuid.lib dependency */
@@ -694,7 +695,9 @@ static void fxc_load(void)
     if (!s_fxc_ht) { s_fxc_state = -1; return; }
     const char* dir = getenv("SHADER_CACHE_DIR"); if (!dir || !*dir) dir = "shadercache";
     CreateDirectoryA(dir, NULL);
-    char path[MAX_PATH]; snprintf(path, sizeof path, "%s/fxc_cache.bin", dir);
+    /* #370 (NHL 15 #367): Microsoft's compiler under Wine keeps its own file: the keys are HLSL
+     * text, and a Deck's old fxc_cache.bin holds vkd3d-shader output for the same keys. */
+    char path[MAX_PATH]; snprintf(path, sizeof path, "%s/%s", dir, rsx_d3dc_ms_under_wine() ? "fxc_cache_ms.bin" : "fxc_cache.bin");
     long good_end = 0; int nload = 0, nbad = 0;
     FILE* f = fopen(path, "rb");
     if (f) {
@@ -8176,6 +8179,7 @@ int rsx_d3d12_gpu_blit(u32 in_off, u32 in_pitch, u32 u0, u32 v0, u32 ds_dx, u32 
  * render-to-texture pass) must still run -- it is what fills the texture a
  * later batch samples -- but presenting it would show a half-built frame. */
 static int s_present_this_frame = 1;
+static int s_disp_keep_only = 0;   /* #369: render the batch's display draws into the keep copy, no present */
 
 /* Resolve a DRAW_*_TEX value: a hex raw offset, or the literal "duck" for the
  * content-identified duck texture. */
@@ -9449,7 +9453,8 @@ static void render_frame(void)
 
     /* Clear color and depth -- or, #132, restore this display buffer's last image when
      * the batch did not colour-clear the display (present-on-flip only) */
-    const u32 _disp_off = (present_on_flip() && disp_keep_on() && s_present_this_frame) ? disp_batch_offset() : 0u;
+    const u32 _disp_off = (present_on_flip() && disp_keep_on() && (s_present_this_frame || s_disp_keep_only))
+                          ? disp_batch_offset() : 0u;
     { const int ks = (_disp_off && !s_disp_colour_cleared) ? disp_keep_slot(_disp_off, 0) : -1;
       if (ks >= 0 && s_keep_valid[ks]) {
           disp_barrier(s_d3d.render_targets[fi], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -12445,11 +12450,96 @@ static void wb_sync(void)
     }
 }
 static void wb_sync_hook(void) { wb_sync(); }
+/* [NHL local patch #369, GitHub issue #16] An NV3089 copy OUT of a display buffer. NHL's
+ * create-player / Be a Pro portraits are screenshots: the game copies the shown frame
+ * (display buffer 0x00790000 / 0x003D0000, 1280x720) to scratch memory, crops the head
+ * (256x256) and the body (268x375) out of it and PNG-encodes them into the save. The frame
+ * only exists GPU-side here, so the copy read the never-written guest memory and every
+ * portrait made in the port was a flat grey PNG (bio "mini face" = grey square). Before
+ * such a copy, the buffer's last presented image (#132 keep copy) goes back to guest
+ * memory as A8R8G8B8, scaled down to the guest size if the render scale is up (#253).
+ * Rare (create/edit player only, none in a match). NHL_DISP_READBACK=0 = off. */
+static void disp_blit_src(u32 off, u32 bytes)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("NHL_DISP_READBACK"); on = (e && e[0] == '0') ? 0 : 1; }
+    extern uint8_t* vm_base;
+    extern u32 cellGcmResolveOffset(u32);
+    if (!on || !vm_base || !s_d3d.initialized || !bytes) return;
+    const u32 gw = s_d3d.width, gh = s_d3d.height, gpitch = gw * 4u;
+    if (!gw || !gh || !s_dw || !s_dh) return;
+    /* The game draws the portrait frame into the display buffer and copies it out
+     * WITHOUT showing it (first fix: the copy got the last shown menu frame). If the
+     * batch so far draws into the buffer being read, render it now into the keep copy
+     * without presenting; the rest of the frame continues from that copy (#132). */
+    if (s_d3d.draw_count > 0) {
+        const u32 bo = disp_batch_offset();
+        if (bo && off < bo + gpitch * gh && bo < off + bytes) {
+            s_disp_keep_only = 1; s_present_this_frame = 0;
+            render_frame();
+            s_present_this_frame = 1; s_disp_keep_only = 0;
+            { static int n = 0;
+              if (n++ < 20) fprintf(stderr, "[DISPRB] rendered the pending batch into display 0x%08X before the copy%c", bo, 10); }
+        }
+    }
+    for (int k = 0; k < DISP_KEEP_N; k++) {
+        if (!s_keep_res[k] || !s_keep_valid[k]) continue;
+        const u32 b0 = s_keep_off[k], bn = gpitch * gh;
+        if (!(off < b0 + bn && b0 < off + bytes)) continue;
+        const u32 dst = cellGcmResolveOffset(b0);
+        if (dst == 0xFFFFFFFFu) continue;
+        const u32 rp = (s_dw * 4u + 255u) & ~255u;
+        static ID3D12Resource* rb = NULL; static u64 rb_size = 0;
+        if ((u64)rp * s_dh > rb_size) {
+            if (rb) { rb->lpVtbl->Release(rb); rb = NULL; }
+            D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+            D3D12_RESOURCE_DESC rd = {0};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = (u64)rp * s_dh; rd.Height = 1;
+            rd.DepthOrArraySize = 1; rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &rd,
+                    D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&rb)) || !rb) { rb_size = 0; return; }
+            rb_size = rd.Width;
+        }
+        wait_for_gpu();
+        const u32 fi = s_d3d.frame_index;
+        s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi]);
+        s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL);
+        D3D12_TEXTURE_COPY_LOCATION cd = {0}, cs = {0};   /* keep copies rest in COPY_SOURCE */
+        cd.pResource = rb; cd.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        cd.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        cd.PlacedFootprint.Footprint.Width = s_dw; cd.PlacedFootprint.Footprint.Height = s_dh;
+        cd.PlacedFootprint.Footprint.Depth = 1; cd.PlacedFootprint.Footprint.RowPitch = rp;
+        cs.pResource = s_keep_res[k]; cs.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &cd, 0, 0, 0, &cs, NULL);
+        s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
+        { ID3D12CommandList* cl[] = { (ID3D12CommandList*)s_d3d.cmd_list };
+          s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, cl); }
+        upr_on_submit();   /* #219 */
+        txh_on_submit();   /* #220 */
+        wait_for_gpu();
+        void* mp = NULL; D3D12_RANGE rr = {0, (SIZE_T)rp * s_dh};
+        if (SUCCEEDED(rb->lpVtbl->Map(rb, 0, &rr, &mp)) && mp) {
+            for (u32 y = 0; y < gh; y++) {
+                const u8* srow = (const u8*)mp + (u64)((u64)y * s_dh / gh) * rp;
+                u8* d = vm_base + dst + (u64)y * gpitch;
+                for (u32 x = 0; x < gw; x++, d += 4) {
+                    const u8* s = srow + (u64)((u64)x * s_dw / gw) * 4u;
+                    d[0] = s[3]; d[1] = s[0]; d[2] = s[1]; d[3] = s[2];   /* A,R,G,B */
+                }
+            }
+            D3D12_RANGE wr = {0, 0}; rb->lpVtbl->Unmap(rb, 0, &wr);
+            { static int n = 0;
+              if (n++ < 40) fprintf(stderr, "[DISPRB] display 0x%08X (%ux%u from %ux%u) -> guest for a blit reading 0x%08X+%u%c",
+                                    b0, gw, gh, s_dw, s_dh, off, bytes, 10); }
+        }
+    }
+}
 /* [#218] before an NV3089 blit reads local [off, off + bytes): write back every deferred
  * (GPU-sampled) surface it overlaps -- render the batch so far first, since that surface's
  * draws may still be in it. Ticker thread, like wb_sync. */
 static void wb_blit_src(u32 off, u32 bytes)
 {
+    disp_blit_src(off, bytes);   /* #369 */
     if (!wb_on() || !s_d3d.initialized || !bytes) return;
     int hit = 0;
     for (int i = 0; i < s_wb_n; i++) {

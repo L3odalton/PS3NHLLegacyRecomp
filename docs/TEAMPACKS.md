@@ -101,6 +101,7 @@ File syntax:
 |---|---|
 | `id` | 22-31. Ids 0-21 are the game's own leagues and league groups (NHL 0 ... EASHL 15, then CHL, United States, Russia, Rest of World, HUT, Legends). |
 | `name` | The name in menus, up to 30 characters. A name set in `league_names` under `[game]` in `nhl_settings.ini` wins over the pack's. |
+| `ice_ads` | The stock league whose centre-ice ads the pack's rinks show: 0-15 (0 NHL, the default; 1 AHL). Leagues past 15 have no ads of their own. |
 
 A league needs at least 2 teams to show up.
 
@@ -343,6 +344,38 @@ name = Winter Classic
 - The generator writes a `Jersey` block above each setup's helmet and gloves. Each time the game
   shows a jersey's own name, the port notes it in `%TEMP%\NHLLegacy_t32\jersey_names_seen.txt`, and
   the next run of the tool puts it in that block's comment (`the game calls it: ...`).
+
+### Short form: the jersey's id
+
+Every jersey has an id like `1_12_2`, the same numbers as its texture file
+(`fe/ion/artassets/jerseys/jersey_1_12_2.big`):
+
+| Part | Means |
+|---|---|
+| `1` | era: `1` = Reebok (modern), `0` = 90s (CCM / retro) |
+| `12` | the team's art number |
+| `2` | which of the team's jerseys |
+
+Use it instead of team, jersey and era:
+
+```ini
+[1_12_2]          ; the jersey's name (same as [1_12_2 Jersey])
+name = Reverse Retro
+
+[1_12_2 Helmet]   ; the helmet worn with that jersey
+main = 200, 16, 46
+
+[1_12_2 Gloves]   ; the gloves worn with that jersey
+main = 200, 16, 46
+```
+
+- `jersey_1_12_2` works too, the texture's file name as it is.
+- The game log says whose jersey each one is: `[teams] [1_12_2] = FLA home jersey, Reebok era`.
+  An id the roster doesn't have is logged and skipped.
+- `tools/nhl_equipment_ini.py` writes every jersey this way, with whose jersey it is in a comment
+  (`[1_12_3 Jersey]  ; FLA Home jersey, Reebok era`). Run it over a file made by an older version:
+  your names and colours move to the new blocks.
+- The long form (`[FLA Home Reebok Jersey]`) still works.
 
 ### Existing teams: names, conference, colours
 
