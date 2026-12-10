@@ -1988,6 +1988,29 @@ int main(int argc, char** argv)
         return EXCEPTION_CONTINUE_SEARCH; });
     { ULONG g=256*1024; SetThreadStackGuarantee(&g); }  /* reserve stack so the SO handler can run */
     signal(SIGABRT, ydkj_abort_handler);
+    /* [NHL local patch] stdout is unbuffered (below) and PS3_NET_TRACE writes a line per
+     * received byte, so each write must be cheap. PowerShell's Start-Process
+     * -RedirectStandardOutput/-Error opens the log files with FILE_FLAG_WRITE_THROUGH: every
+     * WriteFile then waits for the disk, and the title read league replies at 8-16 ms a byte
+     * (a period advance took 4.5 instead of ~1 min; the launcher's plain files had no pause).
+     * Clear the write-through mode on both handles; data still reaches the file on each
+     * write, only the wait for the physical disk goes. */
+    { typedef LONG (NTAPI *NtFileInfoFn)(HANDLE, void* /*IO_STATUS_BLOCK*/, void*, ULONG, int);
+      HMODULE nt = GetModuleHandleA("ntdll.dll");
+      NtFileInfoFn qi = nt ? (NtFileInfoFn)(void*)GetProcAddress(nt, "NtQueryInformationFile") : NULL;
+      NtFileInfoFn si = nt ? (NtFileInfoFn)(void*)GetProcAddress(nt, "NtSetInformationFile") : NULL;
+      const DWORD std_ids[2] = { STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
+      for (int i = 0; qi && si && i < 2; i++) {
+          HANDLE h = GetStdHandle(std_ids[i]);
+          if (h == NULL || h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_DISK) continue;
+          ULONG_PTR iosb[2];
+          ULONG mode = 0;   /* FileModeInformation = 16, FILE_WRITE_THROUGH = 0x2 */
+          if (qi(h, iosb, &mode, sizeof mode, 16) != 0 || !(mode & 0x2u)) continue;
+          mode &= ~0x2u;
+          const LONG st = si(h, iosb, &mode, sizeof mode, 16);
+          fprintf(stderr, "[boot] %s: log file opened write-through, %s\n", i ? "stderr" : "stdout",
+                  st == 0 ? "turned off" : "could not turn off");
+      } }
     setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: don't lose prints on kill */
     /* [NHL #259] NHL_CPU_AFFINITY=<hex mask>: run on those logical CPUs only, before any
      * thread starts (FF on an SMT 2k/2k+1 layout = 4 cores / 8 threads, a Steam Deck stand-in).
