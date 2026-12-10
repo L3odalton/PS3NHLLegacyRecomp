@@ -50,6 +50,7 @@ UINT g_resize_w, g_resize_h;
 HWND g_hwnd;
 constexpr UINT WM_GAME_EXITED = WM_APP + 1;
 constexpr UINT WM_HELPER_LINE = WM_APP + 2;   // lParam: new std::string, lcconnect's first line
+constexpr UINT WM_ACCOUNT = WM_APP + 3;       // lParam: new AccountReply, an lcconnect subcommand's answer
 
 std::string strip(const char* s)
 {
@@ -203,8 +204,34 @@ std::vector<uint8_t> find_photo(const fs::path& install, const std::string& game
 // ---- app state ---------------------------------------------------------------
 
 enum class Screen { Setup, Installing, Home };
-enum Page { kPlay, kGraphics, kPatch, kMods, kFiles, kHelp, kPages };
-const char* const kPageNames[kPages] = { "PLAY", "GRAPHICS", "GAME PATCH", "MODS", "GAME FILES", "HELP" };
+enum Page { kPlay, kGraphics, kPatch, kMods, kFiles, kHelp, kOnline, kPages };
+const char* const kPageNames[kPages] = { "PLAY", "GRAPHICS", "GAME PATCH", "MODS", "GAME FILES", "HELP", "ONLINE" };
+
+// An lcconnect subcommand's answer (status, link, claim, signout): its last line, one
+// JSON object. The fields the launcher reads are flat strings and booleans.
+struct AccountReply {
+    std::string cmd, line;
+};
+
+// The value of "key" in a flat JSON object: a string (escapes undone, \u... as '?') or
+// true; "" when it is missing.
+std::string json_field(const std::string& j, const char* key)
+{
+    const std::string k = std::string("\"") + key + "\":";
+    size_t i = j.find(k);
+    if (i == std::string::npos) return std::string();
+    i += k.size();
+    if (j.compare(i, 4, "true") == 0) return "true";
+    if (i >= j.size() || j[i] != '"') return std::string();
+    std::string v;
+    for (++i; i < j.size() && j[i] != '"'; i++) {
+        if (j[i] != '\\' || i + 1 >= j.size()) { v += j[i]; continue; }
+        const char e = j[++i];
+        if (e == 'u') { v += '?'; i += 4; }
+        else v += e == 'n' ? ' ' : e;
+    }
+    return v;
+}
 
 // [video] msaa choices (#249): the game's antialiased surfaces get this many samples
 struct MsaaChoice { const char* label; const char* value; };
@@ -262,9 +289,20 @@ struct App {
     std::string trax_err;     // #318: why the EA Trax songs could not be added at the last PLAY
     bool game_running = false;
     // Online play: the connection helper lcconnect (Legacy Connected's server repo) runs
-    // next to the game and carries all its traffic to the server. [online] server and name;
-    // bind only for a second game on the same computer (127.0.0.2).
-    char server_url[256] = "", player_name[64] = "";
+    // next to the game and carries all its traffic to the server. [online] server; bind only
+    // for a second game on the same computer (127.0.0.2). The helper is linked to an account
+    // on the server and keeps its key itself; the launcher asks it (lcconnect status, link,
+    // claim, signout) and learns the account's name, the game's online id.
+    char server_url[256] = "";
+    enum class Link { Unknown, Checking, Linked, NotLinked, Offline };
+    Link link = Link::Unknown;
+    std::string account;        // the linked account's name
+    std::string account_web;    // the server's web address, from the helper
+    std::string account_msg;    // the last subcommand's error
+    std::string account_cmd;    // the subcommand running ("" = none)
+    HANDLE account_proc = nullptr;
+    char claim_code[32] = "";
+    bool claim_open = false;    // the code field is shown
     std::string bind = "127.0.0.1";
     HANDLE helper = nullptr, helper_in = nullptr;   // the helper exits when helper_in closes
     bool connecting = false;
@@ -383,7 +421,6 @@ struct App {
         stock_names = ini.get("game", "stock_names", "0") == "1";
         more_leagues = ini.get("game", "more_leagues", "0") == "1";
         strncpy(server_url, ini.get("online", "server").c_str(), sizeof server_url - 1);
-        strncpy(player_name, ini.get("online", "name").c_str(), sizeof player_name - 1);
         bind = ini.get("online", "bind", "127.0.0.1");
         { const int g = atoi(ini.get("game", "usermusic_gain", "12").c_str());
           um_gain = g >= 18 ? 3 : g >= 12 ? 2 : g >= 6 ? 1 : 0; }
@@ -429,7 +466,6 @@ struct App {
         ini.set("game", "stock_names", stock_names ? "1" : "0");
         ini.set("game", "more_leagues", more_leagues ? "1" : "0");
         ini.set("online", "server", strip(server_url));
-        ini.set("online", "name", strip(player_name));
         { static const char* const g[] = { "0", "6", "12", "18" }; ini.set("game", "usermusic_gain", g[um_gain & 3]); }
         ini.set("video", "msaa", kMsaa[msaa].value);
         ini.set("video", "aniso", kAniso[aniso].value);
@@ -613,31 +649,13 @@ struct App {
         }
     }
 
-    // The online id the game logs in with and the helper and server know the player by:
-    // the same rule as the runtime's (np_psnr.c), 3-16 letters, digits, - or _, a letter first.
-    static std::string online_id(const std::string& want)
-    {
-        std::string id;
-        for (char c : want)
-            if (id.size() < 16 && (isalnum((unsigned char)c) || c == '-' || c == '_')) id += c;
-        return id.size() >= 3 && isalpha((unsigned char)id[0]) ? id : std::string();
-    }
-
-    std::string player_id() const
-    {
-        const std::string want = strip(player_name);
-        if (!want.empty()) return online_id(want);
-        const char* user = getenv("USERNAME");
-        return online_id(user ? user : "");
-    }
-
     // The game reaches the server only through the helper: everything on the helper's
     // loopback address. Process variables win over [env] in nhl_settings.ini.
     bool online_env = false;
     void set_online_env(bool on)
     {
         if (!on && !online_env) return;   // leave variables the user set alone
-        const std::wstring ip = widen(bind), id = widen(player_id());
+        const std::wstring ip = widen(bind), id = widen(account);
         SetEnvironmentVariableW(L"PS3_NET_REDIRECT", on ? ip.c_str() : nullptr);
         SetEnvironmentVariableW(L"PS3_NET_ONLINE", on ? L"1" : nullptr);
         SetEnvironmentVariableW(L"PSNR_SERVER", on ? ip.c_str() : nullptr);
@@ -645,17 +663,20 @@ struct App {
         online_env = on;
     }
 
-    // Starts lcconnect, which prints "ready" once it is connected and listening, or
-    // "error: ..." and exits. It exits by itself when helper_in closes (-watch-stdin), so
+    // Starts lcconnect, which prints "ready <account name>" once it is connected and
+    // listening, or "error: ..." and exits. It exits by itself when helper_in closes (-watch-stdin), so
     // it never outlives the launcher.
     void start_helper()
     {
         const fs::path exe = install / "lcconnect.exe", logs = install / "logs";
         std::error_code ec;
-        const std::string url = strip(server_url), id = player_id();
+        const std::string url = strip(server_url);
         if (!fs::exists(exe, ec)) { status = "lcconnect.exe is missing from " + narrow(install.wstring()) + ". Online play needs it."; return; }
         if (url.find_first_of(" \"") != std::string::npos) { status = "The server address has a space or a quote in it."; return; }
-        if (id.empty()) { status = "Set a player name for online play: 3-16 letters, digits, - or _, starting with a letter."; return; }
+        if (link == Link::NotLinked) {
+            status = "This launcher is not linked to an account on " + url + ". Link it on the ONLINE page.";
+            return;
+        }
         SECURITY_ATTRIBUTES sa = { sizeof sa, nullptr, TRUE };
         HANDLE out_r, out_w, in_r, in_w;
         if (!CreatePipe(&out_r, &out_w, &sa, 0)) { status = "Could not start the connection helper (pipe)."; return; }
@@ -675,8 +696,7 @@ struct App {
         si.hStdOutput = out_w;
         si.hStdError = log;
         PROCESS_INFORMATION pi = {};
-        std::wstring cmd = L"\"" + exe.wstring() + L"\" -watch-stdin -server \"" + widen(url) + L"\" -name " + widen(id) +
-                           L" -bind " + widen(bind);
+        std::wstring cmd = L"\"" + exe.wstring() + L"\" -watch-stdin -server \"" + widen(url) + L"\" -bind " + widen(bind);
         const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
                                        install.c_str(), &si, &pi);
         CloseHandle(in_r);
@@ -709,8 +729,10 @@ struct App {
     {
         connecting = false;
         game_running = false;
-        if (line == "ready") {
+        if (line.rfind("ready ", 0) == 0 && line.size() > 6) {
             status.clear();
+            account = line.substr(6);   // the account's name is the game's online id
+            link = Link::Linked;
             set_online_env(true);
             launch_game();
             if (!game_running) stop_helper();
@@ -720,6 +742,99 @@ struct App {
         status = line.rfind("error: ", 0) == 0
                      ? "Could not go online: " + line.substr(7)
                      : "The connection helper stopped. Its log: logs\\" + narrow(run_stamp) + ".lcconnect.log";
+        if (line.find("not linked") != std::string::npos) {
+            link = Link::NotLinked;
+            status += " Link it on the ONLINE page.";
+        }
+    }
+
+    // ---- the account (lcconnect subcommands) ----
+
+    // Runs "lcconnect <cmd> -server <server> <extra>" in the background; its last line
+    // comes back as WM_ACCOUNT. One at a time; link waits for the browser up to 10 minutes.
+    void run_account(const std::string& cmd, const std::wstring& extra = L"")
+    {
+        const std::string url = strip(server_url);
+        if (!account_cmd.empty() || url.empty() || !g_hwnd) return;
+        const fs::path exe = install / "lcconnect.exe", logs = install / "logs";
+        std::error_code ec;
+        if (!fs::exists(exe, ec)) { account_msg = "lcconnect.exe is missing from the install folder."; return; }
+        if (url.find_first_of(" \"") != std::string::npos) { account_msg = "The server address has a space or a quote in it."; return; }
+        fs::create_directories(logs, ec);
+        SECURITY_ATTRIBUTES sa = { sizeof sa, nullptr, TRUE };
+        HANDLE out_r, out_w;
+        if (!CreatePipe(&out_r, &out_w, &sa, 0)) return;
+        SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+        HANDLE log = CreateFileW((logs / L"lcconnect_account.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &sa, OPEN_ALWAYS, 0, nullptr);
+        STARTUPINFOW si = { sizeof si };
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = nullptr;
+        si.hStdOutput = out_w;
+        si.hStdError = log;
+        PROCESS_INFORMATION pi = {};
+        std::wstring line = L"\"" + exe.wstring() + L"\" " + widen(cmd) + L" -server \"" + widen(url) + L"\"" + extra;
+        const BOOL ok = CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                                       install.c_str(), &si, &pi);
+        CloseHandle(out_w);
+        if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+        if (!ok) {
+            CloseHandle(out_r);
+            account_msg = "Could not start the connection helper (error " + std::to_string(GetLastError()) + ")";
+            return;
+        }
+        CloseHandle(pi.hThread);
+        account_proc = pi.hProcess;
+        account_cmd = cmd;
+        account_msg.clear();
+        if (cmd == "status") link = Link::Checking;
+        std::thread([out_r, cmd] {
+            std::string all;
+            char buf[512];
+            DWORD n;
+            while (all.size() < 65536 && ReadFile(out_r, buf, sizeof buf, &n, nullptr) && n > 0) all.append(buf, n);
+            CloseHandle(out_r);
+            while (!all.empty() && (all.back() == '\n' || all.back() == '\r')) all.pop_back();
+            const size_t nl = all.find_last_of('\n');
+            PostMessageW(g_hwnd, WM_ACCOUNT, 0, (LPARAM) new AccountReply{ cmd, nl == std::string::npos ? all : all.substr(nl + 1) });
+        }).detach();
+    }
+
+    void cancel_account()
+    {
+        if (account_proc) TerminateProcess(account_proc, 1);
+    }
+
+    void account_answered(const AccountReply& r)
+    {
+        if (account_proc) { WaitForSingleObject(account_proc, 2000); CloseHandle(account_proc); account_proc = nullptr; }
+        account_cmd.clear();
+        const std::string err = json_field(r.line, "error");
+        if (!json_field(r.line, "web").empty()) account_web = json_field(r.line, "web");   // the server's public_url
+        if (r.line.empty()) {   // cancelled, or the helper died
+            if (r.cmd == "status") link = Link::Unknown;
+            if (r.cmd != "link") account_msg = "The connection helper gave no answer. Its log: logs\\lcconnect_account.log";
+            return;
+        }
+        if (!err.empty()) {
+            account_msg = err;
+            if (r.cmd == "status") link = Link::Unknown;
+            return;
+        }
+        if (json_field(r.line, "linked") == "true") {
+            account = json_field(r.line, "name");
+            link = json_field(r.line, "offline") == "true" ? Link::Offline : Link::Linked;
+            if (r.cmd == "claim") { claim_open = false; claim_code[0] = 0; }
+        } else {
+            account.clear();
+            link = Link::NotLinked;
+        }
+    }
+
+    void open_account_page()
+    {
+        if (account_web.rfind("http", 0) == 0)
+            ShellExecuteW(nullptr, L"open", widen(account_web).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 
     void stop_helper()
@@ -1159,13 +1274,6 @@ void draw_patch(App& app, float cw)
                               "head-to-head league game both players return to the league hub instead "
                               "of the main menu, and accepting a league game invite keeps you in the "
                               "league. Off: the game as shipped.", cw);
-    changed |= text_row("Server", "server", app.server_url, sizeof app.server_url, "Empty: offline",
-                        "The Legacy Connected server you play on, as its operator gave it: wss://host or "
-                        "ws://host:8080. PLAY connects to it first, then starts the game. Empty: offline, "
-                        "no online modes.", cw);
-    changed |= text_row("Player name", "name", app.player_name, sizeof app.player_name, "Empty: your Windows user name",
-                        "Your name online, the one the server knows you by: 3 to 16 letters, digits, - or _, "
-                        "starting with a letter.", cw);
 
     ui::section("TEAMS AND ROSTERS");
     changed |= ui::toggle_row("More jersey slots", &app.jersey_cap,
@@ -1603,6 +1711,92 @@ void draw_help(App& app, float cw)
     ui::gap(20);
 }
 
+// The server and the account this launcher plays as. The account itself lives on the
+// server's web page (sign-up, passkeys); here the launcher is only linked to it.
+void draw_online(App& app, float cw)
+{
+    heading("ONLINE");
+    if (text_row("Server", "server", app.server_url, sizeof app.server_url, "Empty: offline",
+                 "The Legacy Connected server you play on, as its operator gave it: a name such as "
+                 "lc.example.org, or an address in your house such as 192.168.1.20. PLAY connects to it "
+                 "first, then starts the game. Empty: offline, no online modes.",
+                 cw)) {
+        app.save_video();
+        app.account.clear();
+        app.link = App::Link::Unknown;
+        app.account_msg.clear();
+    }
+    const bool has_server = !strip(app.server_url).empty();
+    if (has_server && app.link == App::Link::Unknown && app.account_cmd.empty() && app.account_msg.empty())
+        app.run_account("status");
+    ui::gap(18);
+    if (!has_server) {
+        ui::para(ui::F.body, 16, ui::kDim, "Without a server the game plays offline.", cw);
+        return;
+    }
+
+    ui::begin_card(cw);
+    const float inner = cw - px(44);
+    switch (app.link) {
+    case App::Link::Linked: status_line("", "Linked as " + app.account, inner); break;
+    case App::Link::Offline: status_line("Linked as " + app.account + ", but the server does not answer right now.", "", inner); break;
+    case App::Link::NotLinked: status_line("Not linked to an account on this server.", "", inner); break;
+    default: ui::para(ui::F.body, 16, ui::kDim, "Checking...", inner); break;
+    }
+    if (!app.account_msg.empty()) {
+        ui::gap(6);
+        status_line(app.account_msg, "", inner);
+    }
+    ui::end_card();
+    ui::gap(14);
+
+    app.focus_here();
+    if (app.account_cmd == "link") {
+        ui::para(ui::F.body, 16, ui::kFg,
+                 "Your browser shows the server's page. Sign in there with your passkey and confirm this "
+                 "launcher. This page goes on by itself.", cw);
+        ui::gap(8);
+        if (ui::button("Cancel", px(150, 48))) app.cancel_account();
+        ui::gap(20);
+        return;
+    }
+    ImGui::BeginDisabled(!app.account_cmd.empty() || app.game_running);
+    if (app.link == App::Link::Linked || app.link == App::Link::Offline) {
+        if (ui::button("Open account in browser", px(260, 48), ui::Btn::Primary)) app.open_account_page();
+        ImGui::SameLine(0, px(14));
+        if (ui::button("Unlink", px(150, 48))) app.run_account("signout");
+        ui::gap(14);
+        ui::para(ui::F.body, 15, ui::kDim,
+                 "PLAY goes online as this account. Unlink takes the key off this computer and off the "
+                 "server. Your account and leagues stay.", cw);
+    } else {
+        if (ui::button("Sign in with browser", px(240, 48), ui::Btn::Primary)) app.run_account("link");
+        ImGui::SameLine(0, px(14));
+        if (ui::button("Enter code", px(170, 48))) app.claim_open = !app.claim_open;
+        ImGui::SameLine(0, px(14));
+        if (ui::button("Check again", px(170, 48))) app.run_account("status");
+        ui::gap(14);
+        ui::para(ui::F.body, 15, ui::kDim,
+                 "No account yet? Sign up on the server's page with the invite from its operator; Sign in "
+                 "with browser opens it. Without a browser on this computer (Steam Deck in game mode), make "
+                 "a code on your account page on another device and enter it here.", cw);
+        if (app.claim_open) {
+            ui::gap(14);
+            text_row("Code", "code", app.claim_code, sizeof app.claim_code, "AB-CD-EF-GH-JK",
+                     "The code from your account page (Code for a launcher without browser) or from the "
+                     "server's operator. Valid 10 minutes, once. Only enter a code you made yourself.",
+                     std::min(cw, px(360)));
+            ui::gap(8);
+            const std::string code = strip(app.claim_code);
+            ImGui::BeginDisabled(code.empty() || code.find_first_of(" \"") != std::string::npos);
+            if (ui::button("Link", px(150, 48), ui::Btn::Primary)) app.run_account("claim", L" -code " + widen(code));
+            ImGui::EndDisabled();
+        }
+    }
+    ImGui::EndDisabled();
+    ui::gap(20);
+}
+
 // Brand, page tabs (home) and the LB / RB glyphs.
 void draw_topbar(App& app, ImVec2 o, float W)
 {
@@ -1709,7 +1903,7 @@ void draw_frame(App& app)
     app.page_t = std::min(1.0f, app.page_t + dt * 5.0f);
     const float t = 1.0f - (1.0f - app.page_t) * (1.0f - app.page_t);
     const float top = px(104), bottom = px(64);
-    const bool side_info = app.screen == Screen::Home && (app.page == kGraphics || app.page == kPatch || app.page == kMods);
+    const bool side_info = app.screen == Screen::Home && (app.page == kGraphics || app.page == kPatch || app.page == kMods || app.page == kOnline);
     const float cw = side_info ? std::clamp(W - px(72) - px(470), px(480), px(700)) : std::min(px(860), W - px(144));
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, t);
     ImGui::SetCursorScreenPos(o + ImVec2(0, top + px(14) * (1.0f - t)));
@@ -1733,6 +1927,7 @@ void draw_frame(App& app)
             case kMods: draw_mods(app, cw); break;
             case kFiles: draw_files(app, cw); break;
             case kHelp: draw_help(app, cw); break;
+            case kOnline: draw_online(app, cw); break;
             }
             break;
         }
@@ -1749,6 +1944,11 @@ void draw_frame(App& app)
                 info_panel(ImVec2(x, o.y + top + px(110)), w, "Game patch",
                            "Changes to the game itself. They save right away and apply the next time you press PLAY. "
                            "Season, Be a GM and Be a Pro saves made with 32 teams on need it on to load.");
+            else if (app.page == kOnline)
+                info_panel(ImVec2(x, o.y + top + px(110)), w, "Online",
+                           "Your account lives on the server's web page, where you sign in with a passkey. "
+                           "This launcher is linked to it and keeps a key of its own. You see and remove "
+                           "linked launchers on your account page.");
             else
                 info_panel(ImVec2(x, o.y + top + px(110)), w, "Mods",
                            "Your own saved rosters and in-game edits to each roster are kept when you switch.");
@@ -1992,6 +2192,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 std::unique_ptr<std::string> line(reinterpret_cast<std::string*>(msg.lParam));
                 app.helper_answered(*line);
             }
+            if (msg.message == WM_ACCOUNT) {
+                std::unique_ptr<AccountReply> r(reinterpret_cast<AccountReply*>(msg.lParam));
+                app.account_answered(*r);
+            }
             if (msg.message == WM_GAME_EXITED) {
                 app.game_running = false;
                 app.stop_helper();
@@ -2031,6 +2235,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     if (app.prog) app.prog->cancel = true;
     app.stop_helper();
+    app.cancel_account();   // a link still waiting for the browser
     if (app.worker.joinable()) app.worker.join();
     if (app.report_worker.joinable()) app.report_worker.join();
     if (app.audio_worker.joinable()) app.audio_worker.join();
