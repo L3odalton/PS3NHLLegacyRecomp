@@ -3878,10 +3878,54 @@ extern "C" void (*g_ppu_thread_entry_trampoline)(ppu_context*);
  * The PRX path (sys_initialize_tls in ppu_sysprx.cpp) has always done this per
  * block; this is the same thing for the static path.
  *
- * ponytail: bump allocator, never freed. A thread's block is dead once it
- * exits, but the 1 MB window holds about 250 page-sized blocks (for a small
- * TLS image) and titles create their threads at boot and keep them. Reuse a
- * free list if a title ever churns threads. */
+ * The 1 MB window holds about 250 page-sized blocks (for a small TLS image).
+ * [NHL local patch] A finished thread's block goes back on a free list
+ * (ppu_tls_release_block, called where the thread ends) and the next thread
+ * takes it from there. NHL churns threads: every online HTTP request starts a
+ * "SocketLookup" thread, so in GM Connected the window was full after a few
+ * minutes and every later thread ran on the MAIN thread's block. The game's
+ * small-block allocator (func_017E709C) is a recursive lock that knows its
+ * owner by r13; a "SimpleJob" thread loading a match passed it while the main
+ * thread held it, the lock's counts broke, and the main thread and three
+ * workers waited on its semaphore for good (a hang in the loading screen,
+ * seen 5 times, each after "TLS window full"). */
+static uint32_t s_tls_bump = 0;
+static volatile LONG s_tls_free_lock = 0;
+static uint32_t s_tls_free[512];
+static int s_tls_free_n = 0;
+
+static void tls_free_lock(void)   { while (__atomic_exchange_n(&s_tls_free_lock, 1, __ATOMIC_ACQUIRE)) Sleep(0); }
+static void tls_free_unlock(void) { __atomic_store_n(&s_tls_free_lock, 0, __ATOMIC_RELEASE); }
+
+/* Fill a block with a fresh copy of the TLS image. */
+static void ppu_tls_init_block(uint32_t base)
+{
+    if (g_tls_filesz) memcpy(vm_base + base, vm_base + g_tls_vaddr, g_tls_filesz);
+    if (g_tls_memsz > g_tls_filesz)
+        memset(vm_base + base + g_tls_filesz, 0, g_tls_memsz - g_tls_filesz);
+}
+
+/* Give a finished thread's block back. tp is its r13; anything that is not a
+ * block this allocator handed out (the main block, a PRX block, 0) is left
+ * alone. */
+extern "C" void ppu_tls_release_block(uint32_t tp)
+{
+    if (!g_tls_memsz || tp < 0x7000u) return;
+    const uint32_t total = (g_tls_memsz + 0xFFFu) & ~0xFFFu;
+    const uint32_t base  = tp - 0x7000u;
+    const uint32_t first = PPU_TLS_IMG + total;
+    const uint32_t end   = first + __atomic_load_n(&s_tls_bump, __ATOMIC_RELAXED);
+    uint32_t lim = 0x11000000u;
+    if (ppu_vm_size && ppu_vm_size < lim) lim = ppu_vm_size;
+    if (base < first || base >= end || base + total > lim || (base - first) % total) return;
+    tls_free_lock();
+    int known = 0;
+    for (int i = 0; i < s_tls_free_n; i++) if (s_tls_free[i] == base) { known = 1; break; }
+    if (!known && s_tls_free_n < (int)(sizeof s_tls_free / sizeof s_tls_free[0]))
+        s_tls_free[s_tls_free_n++] = base;
+    tls_free_unlock();
+}
+
 static uint32_t ppu_tls_new_block(void)
 {
     if (!g_tls_memsz) return 0;                 /* no PT_TLS: nothing to copy */
@@ -3890,11 +3934,15 @@ static uint32_t ppu_tls_new_block(void)
      * storage: counting the 0x7000 in the size made every block 0x8000, so the
      * 1 MB window held 31 threads and the 32nd onwards shared the main block. */
     uint32_t total = (g_tls_memsz + 0xFFFu) & ~0xFFFu;
+    { uint32_t reuse = 0;
+      tls_free_lock();
+      if (s_tls_free_n > 0) reuse = s_tls_free[--s_tls_free_n];
+      tls_free_unlock();
+      if (reuse) { ppu_tls_init_block(reuse); return reuse + 0x7000u; } }
     uint32_t lim   = 0x11000000u;               /* same bound the main block uses */
     if (ppu_vm_size && ppu_vm_size < lim) lim = ppu_vm_size;
     /* Threads are created concurrently, so hand out offsets atomically. */
-    static uint32_t s_bump = 0;
-    uint32_t off  = __atomic_fetch_add(&s_bump, total, __ATOMIC_RELAXED);
+    uint32_t off  = __atomic_fetch_add(&s_tls_bump, total, __ATOMIC_RELAXED);
     uint32_t base = PPU_TLS_IMG + total + off;  /* main block occupies the first */
     if (base + total > lim) {                   /* out of room: share, as before */
         static int s_warned = 0;
@@ -3903,9 +3951,7 @@ static uint32_t ppu_tls_new_block(void)
                     "threads share the main thread's TLS\n", (unsigned)(off / total));
         return 0;
     }
-    if (g_tls_filesz) memcpy(vm_base + base, vm_base + g_tls_vaddr, g_tls_filesz);
-    if (g_tls_memsz > g_tls_filesz)
-        memset(vm_base + base + g_tls_filesz, 0, g_tls_memsz - g_tls_filesz);
+    ppu_tls_init_block(base);
     return base + 0x7000u;                      /* TLS data at r13 - 0x7000 */
 }
 

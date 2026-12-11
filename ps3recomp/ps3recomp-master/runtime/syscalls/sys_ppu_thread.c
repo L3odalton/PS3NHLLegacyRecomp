@@ -218,6 +218,11 @@ static void* ppu_host_thread_proc(void* param)
                 (unsigned long long)info->ctx.thread_id);
     }
 
+    /* [NHL local patch] The thread runs no more guest code: its TLS block can
+     * serve the next thread (ppu_loader.cpp, ppu_tls_new_block). */
+    { extern void ppu_tls_release_block(uint32_t tp);
+      ppu_tls_release_block((uint32_t)info->ctx.gpr[13]); }
+
     /* Mark as finished. [NHL local patch #231] This is the ONLY place a thread's slot
      * changes state at its end (sys_ppu_thread_exit just records the status and unwinds
      * to here). A non-joinable thread -- created without SYS_PPU_THREAD_CREATE_JOINABLE,
