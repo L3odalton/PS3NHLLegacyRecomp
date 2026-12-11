@@ -1620,6 +1620,13 @@ static void pack_plain_export()
         if (wrote || failed) printf("[teams] uniforms: %d placeholder file(s) written to %s (%d kept, %d failed)\n", wrote, o.second.c_str(), kept, failed);
     }
 }
+/* [NHL-LC] An art id that shows another one's rendering files (the 32-team roster's All-Star teams). */
+extern "C" void nhl_art_alias(uint32_t art, uint32_t src)
+{
+    std::lock_guard<std::mutex> lk(g_art_mu);
+    for (const auto& m : g_art_map) if (m.first == art) return;
+    g_art_map.push_back({ art, src });
+}
 extern "C" int nhl_teampack_art_override(const char* guest, char* out, size_t cap)
 {
     if (g_art_map.empty()) return 0;

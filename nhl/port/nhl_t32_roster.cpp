@@ -49,6 +49,10 @@ int nhlr_resize(std::vector<uint8_t>& db, uint32_t& dbsize, const char name[4], 
 int nhlr_widen(std::vector<uint8_t>& db, uint32_t dbsize, nhl_db_depth_fn depth, void* user, int* widened);
 int nhlr_pack(const uint8_t* f, std::vector<uint8_t>& db, uint32_t dbsize, uint8_t** out, size_t* out_n);
 extern "C" const char* nhl_roster_last_error;
+/* [NHL-LC] The All-Star teams' own art ids. Two digits like 30 / 31 (the names inside a rendering file are
+ * renamed in place), and without team art in the game's archives (no jersey, logo, banner, centre ice). */
+extern "C" const int nhl_t32_star_art[2] = { 62, 63 };   /* nhl_t32_boot makes them aliases of 30 / 31 */
+static const int* const kStarArt = nhl_t32_star_art;
 
 namespace t32r {
 
@@ -559,11 +563,30 @@ int t32_convert(std::vector<uint8_t>& db_in, uint32_t& dbsize_in)
         const F full = T.f("JkmY"), shrt = T.f("ITNQ"), abbr = T.f("nnsx");
         const F art = T.f("rnOl"), arena = T.f("aDub"), tunnel = T.f("XZtS"), spot = T.f("QmTT"), audio = T.f("Nzao");
         struct Star { int slot; const char *full, *shrt, *abbr; int group, art, audio; };
-        const Star stars[2] = { { 220, "Eastern All-Stars", "East", "EAS", 2, 30, 1378 }, { 221, "Western All-Stars", "West", "WES", 1, 31, 1323 } };
-        for (const Star& x : stars) {
+        /* [NHL-LC] The All-Star teams get art ids of their own (kStarArt, answered with the game's All-Star
+         * files, nhl_art_alias): on 30 / 31 they showed Seattle's / Vegas's logos once a mod gives those
+         * art ids the clubs' look. Their two jerseys are the All-Star default pair (variants 4 / 5 of the
+         * rows of team 30 / 31), under the new art id. */
+        const Star stars[2] = { { 220, "Eastern All-Stars", "East", "EAS", 2, kStarArt[0], 1378 }, { 221, "Western All-Stars", "West", "WES", 1, kStarArt[1], 1323 } };
+        Tab J;
+        const bool jerseys = J.open(db, "wgjx");
+        const F jt = J.f("gXCm"), ja = J.f("LQDG"), jv = J.f("TccF"), ji = J.f("xnYt");
+        for (int i = 0; i < 2; i++) {
+            const Star& x = stars[i];
             T.set_str(x.slot, full, x.full); T.set_str(x.slot, shrt, x.shrt); T.set_str(x.slot, abbr, x.abbr);
             T.set(x.slot, conf, x.group); T.set(x.slot, div, x.group);
             T.set(x.slot, art, x.art); T.set(x.slot, arena, 30); T.set(x.slot, tunnel, 30); T.set(x.slot, spot, 30); T.set(x.slot, audio, x.audio);
+            if (!jerseys || !jt.bits || !ja.bits || !jv.bits || !ji.bits) continue;
+            for (uint32_t r = 0; r < J.cnt(); r++) {
+                if ((int)J.get(r, jt) != x.slot || J.get(r, ji) > 1) continue;
+                const uint64_t idx = J.get(r, ji);
+                for (uint32_t s = 0; s < J.cnt(); s++)
+                    if ((int)J.get(s, jt) == 30 + i && J.get(s, jv) == 4 + idx) {
+                        memcpy(J.row(r), J.row(s), J.recb());
+                        J.set(r, jt, (uint64_t)x.slot); J.set(r, ji, idx); J.set(r, ja, (uint64_t)x.art);
+                        break;
+                    }
+            }
         }
     }
 
