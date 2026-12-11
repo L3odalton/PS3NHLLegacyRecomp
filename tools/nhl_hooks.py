@@ -173,6 +173,22 @@ HOOKS += [
     },
 ]
 
+# League set-up trace, team selection of a new online league: who builds and who reads the selection list.
+HOOKS += [
+    {
+        "name": "LEAGUETRACE-%d" % which,
+        "marker": "[NHL-LEAGUETRACE]",
+        "func": "void %s(ppu_context* ctx) {" % func,
+        "before_func": 'extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which);   /* [NHL-LEAGUETRACE] */',
+        "edits": [
+            ("void %s(ppu_context* ctx) {" % func,
+             "        nhl_league_setup_trace(ctx, %d);   /* [NHL-LEAGUETRACE] hand-added: diagnostics, off unless NHL_LEAGUE_SETUP_TRACE=1 */" % which),
+        ],
+    }
+    for which, func in ((50, "func_00E8DE5C"), (51, "func_00E8CDEC"), (52, "func_00E41BBC"), (53, "func_00E41CCC"),
+                        (54, "func_00E41D2C"), (55, "func_00E8D46C"), (56, "func_00EE7D80"), (57, "func_00EE262C"))
+]
+
 # GM Connected, creating a league with 32 teams (nhl_online.cpp): func_00E8E1F0 builds the id list of the
 # template's team/info request (0, 2..29, 1, then 30..59) and the team selection from its first 30 ids. With 32
 # teams the list is 64 ids long, its first 32 are the NHL teams in selection order, and the selection takes 32.
