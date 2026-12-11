@@ -173,6 +173,26 @@ HOOKS += [
     },
 ]
 
+# GM Connected, creating a league with 32 teams (nhl_online.cpp): func_00E8E1F0 builds the id list of the
+# template's team/info request (0, 2..29, 1, then 30..59) and the team selection from its first 30 ids. With 32
+# teams the list is 64 ids long, its first 32 are the NHL teams in selection order, and the selection takes 32.
+HOOKS += [
+    {
+        "name": "GMC-TEAMSELECT",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_00E8E1F0(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on; extern "C" void nhl_gmc_team_order(uint32_t list);   /* [NHL-GMC32] */',
+        "edits": [
+            ("{ int64_t a = (int32_t)ctx->gpr[3]; int64_t b = (int64_t)0x3B; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 28)) | (cr_val << 28); }",
+             "        if (nhl_t32_on) { int64_t a = (int32_t)ctx->gpr[3]; int64_t b = (int64_t)0x3F; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 28)) | (cr_val << 28); }   /* [NHL-GMC32] hand-added: farm ids up to 63 */"),
+            ("{ uint64_t _a = ctx->gpr[1]; uint64_t _r = _a + (uint64_t)(int64_t)(0x94); ctx->gpr[30] = _r; }",
+             "        nhl_gmc_team_order(vm_read32(ctx->gpr[1] + 0x84));   /* [NHL-GMC32] hand-added: the 32 NHL ids first, nhl_online.cpp */"),
+            ("{ uint64_t _a = ctx->gpr[23]; uint64_t _r = _a + (uint64_t)(int64_t)(4); ctx->gpr[23] = _r; }",
+             "        if (nhl_t32_on && (int32_t)ctx->gpr[27] < 0x20) goto loc_00E8E454;   /* [NHL-GMC32] hand-added: 32 teams in the selection */"),
+        ],
+    },
+]
+
 # Online league: player/<id>/update (func_00259970) serialises the whole player record into a request buffer of
 # 0x1400 bytes (func_0172D454 -> func_0172CDF4 allocates "RequestBuffer" with that size). Records near or over
 # 5 KiB (long careers, long names) are cut at 5119 bytes, the server gets broken JSON and the update is lost.

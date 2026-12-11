@@ -208,3 +208,24 @@ extern "C" int nhl_online_skip_roster_check(uint32_t team)
     fflush(stderr);
     return 1;
 }
+
+/* [NHL-LC] GM Connected, creating a league with 32 teams.
+ * func_00E8E1F0 builds the id list of the template's team/info request
+ * (0, 2..29, 1, then the farm ids) and the team selection from the list's
+ * first entries, in list order; stock that is the 30 NHL teams by city with
+ * Winnipeg (slot 1) last. The hook (tools/nhl_hooks.py GMC-TEAMSELECT) makes
+ * the list 64 ids long and the selection 32 teams; here the first 32 entries
+ * get the selection order: the stock order with Seattle (30) after San Jose
+ * (25) and Vegas (31) after Vancouver (28). `list` is the guest address of
+ * the vector's first element. */
+extern "C" void nhl_gmc_team_order(uint32_t list)
+{
+    if (!nhl_t32_on || list == 0) return;
+    static const uint8_t order[32] = {
+        0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30,
+        26, 27, 28, 31, 29, 1,
+    };
+    for (uint32_t i = 0; i < 32; i++) vm_write32(list + 4 * i, order[i]);
+    fprintf(stderr, "[online] league creation: team list of 64 ids, 32 teams in the selection\n");
+    fflush(stderr);
+}
