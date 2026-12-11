@@ -324,6 +324,8 @@ def main():
     ap.add_argument("--ini", required=True, help="the team pack .ini (abbr + art of each team)")
     ap.add_argument("--logos", default=None, help="folder with <abbr>.png / .jpg (teams without one get a placeholder)")
     ap.add_argument("--out", required=True, help="the mod's USRDIR folder")
+    ap.add_argument("--existing", action="store_true",
+                    help="[NHL-LC] also take art ids of the game's own teams (0..421): new logos for an existing team")
     a = ap.parse_args()
     f, idx = eb_index(a.cache)
     tmpls = []
@@ -340,7 +342,7 @@ def main():
     for abbr, art, rgb, plain in pack_teams(a.ini):
         src = a.logos and next((os.path.join(a.logos, abbr + x) for x in (".png", ".jpg", ".jpeg")
                                 if os.path.exists(os.path.join(a.logos, abbr + x))), None)
-        if not 422 <= art <= 511:
+        if not (422 <= art <= 511 or (a.existing and 0 <= art < 422)):
             sys.exit(f"{abbr}: art {art} is outside 422..511 (ids from 512 up overrun a game table)")
         if src:
             logo = load_logo(src)
