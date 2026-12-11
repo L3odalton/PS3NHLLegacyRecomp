@@ -197,10 +197,13 @@ extern "C" void nhl_online_boot(void)
  * comes whole from the server (team/60/roster, team/61/roster), so for these
  * two teams the check is skipped in online leagues. Hook: tools/nhl_hooks.py
  * ALLSTAR-ROSTER at the entry of func_00218774. */
+extern "C" int nhl_t32_on;   /* nhl_t32.cpp */
 extern "C" int nhl_online_skip_roster_check(uint32_t team)
 {
     if (vm_base[0x0240BD24] == 0) return 0;   /* offline league: the stock path */
-    if (team != 60 && team != 61) return 0;
+    /* [NHL-LC] the all-star teams follow the league teams: 60 / 61, with 32 teams 64 / 65 */
+    const uint32_t first = nhl_t32_on ? 64 : 60;
+    if (team != first && team != first + 1) return 0;
     fprintf(stderr, "[online] all-star team %u: organisation roster check skipped\n", team);
     fflush(stderr);
     return 1;

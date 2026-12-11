@@ -701,6 +701,9 @@ struct App {
         si.hStdError = log;
         PROCESS_INFORMATION pi = {};
         std::wstring cmd = L"\"" + exe.wstring() + L"\" -watch-stdin -server \"" + widen(url) + L"\" -bind " + widen(bind);
+        // [NHL-LC] What this game plays beyond the stock game: the server offers the leagues of that
+        // profile only (a 32-team league holds team ids the stock game does not have, and the other way).
+        if (team32) cmd += L" -profile t32-" + std::to_wstring(2021 + team32_season);
         const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
                                        install.c_str(), &si, &pi);
         CloseHandle(in_r);
