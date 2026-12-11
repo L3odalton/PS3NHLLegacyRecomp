@@ -24,6 +24,14 @@
 /* The emulated PS3 has one user */
 #define EMU_USER_ID     CELL_USERINFO_DEFAULT_USER_ID
 #define EMU_USER_NAME   "User"
+/* The user's name as the game shows it: the online ID when the game plays
+ * under one (--username, PS3_NP_ONLINE_ID; np_psnr.c), else "User". */
+extern const char* np_psnr_identity(void);
+static const char* emu_user_name(void)
+{
+    const char* n = np_psnr_identity();
+    return n && *n ? n : EMU_USER_NAME;
+}
 #define EMU_HOME_DIR    "/dev_hdd0/home/00000001"
 
 static u32 s_selected_user = EMU_USER_ID;
@@ -45,7 +53,7 @@ s32 cellUserInfoGetStat(u32 id, CellUserInfoUserStat* stat)
      * overflows the guest's stack buffer (see header comment). */
     memset(stat, 0, sizeof(CellUserInfoUserStat));
     stat->id = BE32(EMU_USER_ID);
-    strncpy(stat->name, EMU_USER_NAME, CELL_USERINFO_USERNAME_SIZE - 1);
+    strncpy(stat->name, emu_user_name(), CELL_USERINFO_USERNAME_SIZE - 1);
 
     return CELL_OK;
 }
