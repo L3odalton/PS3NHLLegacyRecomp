@@ -272,7 +272,8 @@ struct App {
     bool ice_bounce = true;   // [video] ice_bounce = 0 turns it off (#298)
     bool skip_intro = false;  // [game] skip_intro = 1 (#297)
     bool ot_realtime = false; // [game] ot_realtime = 1 (OTRT)
-    bool gm_connected = true; // [game] gm_connected = 0 turns it off (GMC)
+    bool gm_connected = true; // [game] gm_connected = 0 turns it off (GMC); always on with a server
+    bool had_server = false;  // a server was entered when the ONLINE page last looked
     bool jersey_cap = true;   // [game] jersey_cap = 1 (#328, default on)
     bool team32 = false;      // [game] team32 = 0 (#329, Puck Peak's 32 teams, default off)
     int team32_season = 5;    // [game] team32_season = 2021 + this (#330, default 2026 = 2026-27)
@@ -413,8 +414,11 @@ struct App {
         frame_skip = ini.get("video", "frame_skip", "0") == "1";
         ice_bounce = ini.get("video", "ice_bounce", "1") != "0";
         skip_intro = ini.get("game", "skip_intro", "0") == "1";
-        ot_realtime = ini.get("game", "ot_realtime", "0") == "1";
-        gm_connected = ini.get("game", "gm_connected", "1") == "1";
+        // With a server (the game starts online) GM Connected is always on and overtime
+        // in real time is on unless the player turned it off.
+        had_server = !strip(ini.get("online", "server").c_str()).empty();
+        ot_realtime = ini.get("game", "ot_realtime", had_server ? "1" : "0") == "1";
+        gm_connected = had_server || ini.get("game", "gm_connected", "1") == "1";
         jersey_cap = ini.get("game", "jersey_cap", "1") != "0";
         team32 = ini.get("game", "team32", "0") == "1";
         team32_season = std::clamp(atoi(ini.get("game", "team32_season", "2026").c_str()) - 2021, 0, 5);
@@ -1266,14 +1270,21 @@ void draw_patch(App& app, float cw)
                               "The five-minute 3-on-3 overtime of the regular season runs in real "
                               "time: five minutes on the clock take five minutes. Other overtimes and "
                               "the periods keep the game's clock. In an online game both players need "
-                              "the same setting.", cw);
+                              "the same setting, so it is switched on when you enter a server under "
+                              "ONLINE.", cw);
 
     ui::section("ONLINE");
+    // With a server entered the game starts online and needs this patch: shown on, not to be changed.
+    const bool online = !strip(app.server_url).empty();
+    if (online) app.gm_connected = true;
+    ImGui::BeginDisabled(online);
     changed |= ui::toggle_row("GM Connected", &app.gm_connected,
                               "What GM Connected leagues need on a Legacy Connected server: after a "
                               "head-to-head league game both players return to the league hub instead "
                               "of the main menu, and accepting a league game invite keeps you in the "
-                              "league. Off: the game as shipped.", cw);
+                              "league. Always on while a server is entered under ONLINE. Off: the game "
+                              "as shipped.", cw, online ? "always on with a server" : nullptr);
+    ImGui::EndDisabled();
 
     ui::section("TEAMS AND ROSTERS");
     changed |= ui::toggle_row("More jersey slots", &app.jersey_cap,
@@ -1721,6 +1732,11 @@ void draw_online(App& app, float cw)
                  "lc.example.org, or an address in your house such as 192.168.1.20. PLAY connects to it "
                  "first, then starts the game. Empty: offline, no online modes.",
                  cw)) {
+        // Going online: GM Connected on for good, overtime in real time on to start with.
+        const bool now = !strip(app.server_url).empty();
+        if (now) app.gm_connected = true;
+        if (now && !app.had_server) app.ot_realtime = true;
+        app.had_server = now;
         app.save_video();
         app.account.clear();
         app.link = App::Link::Unknown;
