@@ -382,7 +382,10 @@ s32 cellSysutilGetSystemParamString(s32 id, u32 buf_ea, u32 bufsize)
         break;
     }
     case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USERNAME: {
-        const char* s = "User";
+        /* the online ID when the game plays under one, as cellUserInfo does */
+        extern const char* np_psnr_identity(void);
+        const char* s = np_psnr_identity();
+        if (!s || !*s) s = "User";
         u32 i;
         for (i = 0; s[i] && i < bufsize - 1; i++) vm_write8(buf_ea + i, (uint8_t)s[i]);
         vm_write8(buf_ea + i, 0);
