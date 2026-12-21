@@ -16,9 +16,11 @@ biggest stock one (bigger files overran the game's logo buffer, #333 tmplay24/30
 
 Small crest as banner: with a second colour (`color2 = RRGGBB` next to `color` in the team's [team] section) the
 small logo (kind s) is drawn like the game's own list logos: a rounded glossy strip in the team's `color`
-(dark towards both ends, slightly mixed towards `color2` at the bottom), a thin light rim tinted with
-`color2`, a gloss on the upper half, and the crest large, clipped to the strip. Without `color2` the small
-logo stays the plain crest. `--kinds s` (any of t d c s w) builds only those kinds, for example
+(slightly mixed towards `color2` at the bottom), a faint rim tinted with `color2`, and the crest scaled up to
+the strip's full width so only a horizontal band of it shows (cut off above and below). Gloss and dark ends lie over
+the crest too. Optional per team: `banner_focus = 0..1` (which band: 0 top of the crest, 0.5 middle, 1 bottom,
+default 0.5) and `banner_zoom` (crest width relative to the strip, default 1.0; larger crops the sides, too).
+Without `color2` the small logo stays the plain crest. `--kinds s` (any of t d c s w) builds only those kinds, for example
     python tools/nhl_teampack_logos.py --cache ... --ini <pack>.ini --logos <dir> --out <mod>/USRDIR --existing --kinds s
 (with --kinds the jersey previews and logo_preview.png are not written).
 
@@ -244,10 +246,13 @@ def _mix(a, b, t):
     return a * (1 - t) + b * t
 
 
-def banner(logo, c1, c2, W=128, H=64):
+def banner(logo, c1, c2, W=128, H=64, focus=0.5, zoom=1.0):
     """The small-list banner (kind s) as the game's own ones, measured from them: a strip x 7..120, y 9..54
-    with corner radius about 6, primary colour fading to dark at both ends, a gloss on the upper half
-    (y 12..30, brightening towards the seam at y 31), a thin rim, the crest large and clipped to the strip.
+    (114 x 46) with corner radius about 6. The crest is NOT shown whole: it is trimmed to its opaque box, scaled
+    to the strip width times `zoom` and only a horizontal band of it shows, cut off above and below by the strip
+    (`focus` 0 = top of the crest at the top of the strip, 1 = bottom at the bottom, 0.5 = middle). The strip colour
+    shows where the crest is transparent. Over strip and crest lies the game's shading: a gloss on the upper half
+    (brightest at the seam y 31), slightly darker lower half, both ends fading to dark, a thin rim.
     c1, c2: (r, g, b) primary / secondary colour."""
     SS = 4
     x0, x1, y0, y1, rad, seam = 7, 121, 9, 55, 6.0, 31
@@ -259,32 +264,47 @@ def banner(logo, c1, c2, W=128, H=64):
     c1 = np.array(c1, np.float32)[None, None]
     c2 = np.array(c2, np.float32)[None, None]
     t = np.clip((yy - y0) / (y1 - y0), 0, 1)[..., None]
-    base = _mix(c1, c2, 0.15 * t)                      # mixes towards the accent at the bottom
+    col = _mix(c1, c2, 0.15 * t)                       # strip colour, mixes towards the accent at the bottom
+    # the crest: trimmed, full strip width x zoom, only a band visible
+    box = logo.getchannel("A").point(lambda v: 255 if v > 24 else 0).getbbox()
+    if box:
+        logo = logo.crop(box)
+    cw = max(1, round((x1 - x0) * zoom))
+    ch = max(1, round(cw * logo.height / logo.width))
+    lg = logo.resize((cw, ch), Image.LANCZOS)
+    sh = y1 - y0
+    top = y0 + (sh - ch) / 2 if ch <= sh else y0 - focus * (ch - sh)
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    _paste_clipped(layer, lg, round((W - cw) / 2), round(top))
+    la = np.array(layer, np.float32)
+    ca = (la[..., 3:4] / 255.0)
+    col = col * (1 - ca) + la[..., :3] * ca
+    # shading over everything
     g = np.clip((yy - 12) / (seam - 12 - 1), 0, 1)[..., None]            # gloss: 0 at the top, 1 at the seam
-    shade = (1.0 - 0.10 * np.clip((yy - seam) / (y1 - seam), 0, 1))[..., None]   # slightly darker towards the bottom
-    gl = 0.08 + 0.20 * g                                                  # white gloss on the upper half
-    upper = base * 0.92 * (1 - gl) + 255 * gl
-    col = np.where((yy < seam)[..., None], upper, base * shade)
+    shade = (1.0 - 0.10 * np.clip((yy - seam) / (y1 - seam), 0, 1))[..., None]
+    gl = 0.08 + 0.20 * g
+    col = np.where((yy < seam)[..., None], col * (1 - gl) + 255 * gl, col * shade)
     d = np.minimum(xx - x0, x1 - 1 - xx)                                  # both ends fade to dark within ~26 px
-    col = col * (0.28 + 0.72 * np.clip(d / 26.0, 0, 1) ** 1.2)[..., None]
+    f = (0.28 + 0.72 * np.clip(d / 26.0, 0, 1) ** 1.2)[..., None]
+    col = col * f
     rim = np.clip(mask - inner, 0, 1)[..., None]                          # 1 px outer ring
     rimcol = _mix(np.full(3, 255, np.float32), c2[0, 0], 0.3)[None, None]
-    col = col * (1 - 0.4 * rim) + rimcol * 0.4 * rim
-    strip = np.concatenate([col.clip(0, 255), mask[..., None] * 255], -1).astype(np.uint8)
-    out = Image.fromarray(strip, "RGBA")
-    # crest: large (height about 1.35 x the strip, width up to the strip), clipped to the strip
-    lg = fit(logo, (x1 - x0) * 1.0, (y1 - y0) * 1.35)
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    layer.alpha_composite(lg, ((W - lg.width) // 2, (y0 + y1 - lg.height) // 2))
-    la = np.array(layer, np.float32)
-    la[..., 3] *= mask
-    out.alpha_composite(Image.fromarray(la.astype(np.uint8), "RGBA"))
-    return out
+    col = col * (1 - 0.15 * rim) + rimcol * 0.15 * rim
+    out = np.concatenate([col.clip(0, 255), mask[..., None] * 255], -1).astype(np.uint8)
+    return Image.fromarray(out, "RGBA")
+
+
+def _paste_clipped(layer, im, x, y):
+    """alpha_composite of im at (x, y) where parts may lie outside the layer."""
+    cx0, cy0 = max(0, -x), max(0, -y)
+    cx1, cy1 = min(im.width, layer.width - x), min(im.height, layer.height - y)
+    if cx1 > cx0 and cy1 > cy0:
+        layer.alpha_composite(im.crop((cx0, cy0, cx1, cy1)), (x + cx0, y + cy0))
 
 
 def compose(logo, prefix, frac, W, H, colors=None):
     if prefix == "s" and colors:
-        return banner(logo, colors[0], colors[1], W, H)
+        return banner(logo, colors[0], colors[1], W, H, colors[2], colors[3])
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     if frac is None:   # wide: the crest large, faded, right of centre
         big = fit(logo, W * 1.6, H * 1.6)
@@ -324,12 +344,18 @@ def pack_teams(ini):
         except ValueError:
             return 0xE0E0E0
     # plain = the game dresses the team in plain uniforms: a `color`, or no `source` of its own
-    def colour2(t):   # (primary, secondary) as RGB tuples when both are given, else None
+    def colour2(t):   # (primary, secondary, focus, zoom) when both colours are given, else None
         try:
             c1, c2 = int(t.get("color", t.get("colour", "")), 16), int(t.get("color2", t.get("colour2", "")), 16)
         except ValueError:
             return None
-        return tuple((c >> 16 & 255, c >> 8 & 255, c & 255) for c in (c1, c2))
+        def num(k, default):
+            try:
+                return float(t.get(k, default))
+            except ValueError:
+                return default
+        rgb = tuple((c >> 16 & 255, c >> 8 & 255, c & 255) for c in (c1, c2))
+        return rgb + (min(1.0, max(0.0, num("banner_focus", 0.5))), max(0.2, num("banner_zoom", 1.0)))
     return [(t["abbr"], int(t["art"]), colour(t), "color" in t or "colour" in t or "source" not in t, colour2(t))
             for t in teams if "abbr" in t and "art" in t]
 
