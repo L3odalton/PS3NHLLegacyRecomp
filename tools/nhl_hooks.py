@@ -173,6 +173,24 @@ HOOKS += [
     },
 ]
 
+# Period advance: after the last game of a job the client looks up one game more and finds none; the record it
+# then uses is uninitialised stack, both teams read as -16 (also -15, -24, -1 seen). The stock game asked the
+# server for that team, got nothing and went on. With 32 teams func_0028B9D0 went on to simulate it: no player
+# on either side, and the pick loop of func_001528EC never ends (seen when the all-star game was the job's last
+# game). A game whose team ids are negative is left out.
+HOOKS += [
+    {
+        "name": "ADVANCE-NO-TEAM-GAME",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_0028B9D0(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on; extern "C" void nhl_gmc_no_team_game(int home, int away);   /* [NHL-GMC32] */',
+        "edits": [
+            ("ctx->gpr[26] = vm_read16(ctx->gpr[26] + 0x4);",
+             "        if (nhl_t32_on && ((int16_t)ctx->gpr[25] < 0 || (int16_t)ctx->gpr[26] < 0)) { nhl_gmc_no_team_game((int16_t)ctx->gpr[25], (int16_t)ctx->gpr[26]); goto loc_0028BBF8; }   /* [NHL-GMC32] hand-added: no game without teams */"),
+        ],
+    },
+]
+
 # Online league with 32 teams: the player cache keeps one "loaded" byte per team at cache+0x38, 31 of them (team -1
 # and the NHL teams 0-29). The loop that loads every team's players on entering a league (func_002492B0, scan
 # func_003E652C) therefore never loaded the teams 30 and 31; their organisation rosters were then built from the

@@ -249,3 +249,11 @@ extern "C" void nhl_gmc_select_count(uint32_t panel)
     fprintf(stderr, "[online] team selection: %u entries in the list, the panel counted %u\n", n, before);
     fflush(stderr);
 }
+
+/* [NHL-GMC32] func_0028B9D0 (tools/nhl_hooks.py, ADVANCE-NO-TEAM-GAME): a game of the period advance whose team
+ * ids are negative is not simulated. */
+extern "C" void nhl_gmc_no_team_game(int home, int away)
+{
+    fprintf(stderr, "[online] period advance: game of the teams %d and %d left out (no such teams)\n", home, away);
+    fflush(stderr);
+}
