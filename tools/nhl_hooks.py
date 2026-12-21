@@ -173,6 +173,21 @@ HOOKS += [
     },
 ]
 
+# Period advance with 32 teams: the progress text "<X> of <N>" (func_00F3D184, the 32-team copy runs its loop to
+# 32) still got 30 as N.
+HOOKS += [
+    {
+        "name": "ADVANCE-PROGRESS-TOTAL",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_00F3D184_t32(ppu_context* ctx) {",
+        "before_func": "",
+        "edits": [
+            ("ctx->gpr[6] = (int64_t)(int32_t)(0x1E);",
+             "        ctx->gpr[6] = (int64_t)(int32_t)(0x20);   /* [NHL-GMC32] hand-added: 32 as the total of the progress text */"),
+        ],
+    },
+]
+
 # GM Connected, team selection of a new league: the model's constructor (func_00E8EA90) builds the vector that maps
 # a position of the selection to a team id (this+0x244): 0, 2..29, 1. With 32 teams the positions 30 and 31 read
 # past its end and the selection showed the 30 old teams only. The loop runs to 31 and the vector gets the same
@@ -389,7 +404,10 @@ HOOKS += [
 
 
 def find_file(func_line):
-    for path in sorted(glob.glob(os.path.join(RECOMP, "ppu_recomp_*.cpp"))):
+    # the 32-team copies (func_X_t32) live in nhl/port/nhl_t32_funcs.cpp
+    for path in sorted(glob.glob(os.path.join(RECOMP, "ppu_recomp_*.cpp"))) + [os.path.join(RECOMP, "..", "nhl_t32_funcs.cpp")]:
+        if not os.path.exists(path):
+            continue
         with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
             text = f.read()
         if func_line in text:
