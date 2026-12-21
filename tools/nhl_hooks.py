@@ -173,16 +173,26 @@ HOOKS += [
     },
 ]
 
-# Online play (nhl_online.cpp): the roster check before a game always passes, the server needs no roster version.
+# Online play (nhl_roster_update.cpp): the roster check before a game, and the server's roster file loaded.
 HOOKS += [
     {
-        "name": "ROSTER-CHECK-OFF",
+        "name": "ROSTER-CHECK",
         "marker": "[NHL-ROSTERCHECK]",
         "func": "void func_00F1C448(ppu_context* ctx) {",
-        "before_func": 'extern "C" void nhl_online_roster_check_off(void);   /* [NHL-ROSTERCHECK] */',
+        "before_func": 'extern "C" void nhl_roster_update_check(ppu_context* ctx);   /* [NHL-ROSTERCHECK] */',
         "edits": [
             ("void func_00F1C448(ppu_context* ctx) {",
-             "        nhl_online_roster_check_off();   /* [NHL-ROSTERCHECK] hand-added: the game's own switch, off, nhl_online.cpp */"),
+             "        nhl_roster_update_check(ctx);   /* [NHL-ROSTERCHECK] hand-added: nhl_roster_update.cpp */"),
+        ],
+    },
+    {
+        "name": "ROSTER-UPDATE",
+        "marker": "[NHL-ROSTERUPDATE]",
+        "func": "void func_00F1C31C(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_roster_update_apply(ppu_context* ctx);   /* [NHL-ROSTERUPDATE] */',
+        "edits": [
+            ("void func_00F1C31C(ppu_context* ctx) {",
+             "        if (nhl_roster_update_apply(ctx)) return;   /* [NHL-ROSTERUPDATE] hand-added: nhl_roster_update.cpp */"),
         ],
     },
 ]

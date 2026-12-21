@@ -200,6 +200,7 @@ add_executable(${PROJECT_NAME}
     nhl_online.cpp     # NHL: trust a self-hosted online server (fetched from PS3_NET_REDIRECT)
     nhl_npinvite.cpp   # NHL: friends and game invitations through that server instead of PSN
     nhl_league_setup_trace.cpp  # NHL: league set-up trace (NHL_LEAGUE_SETUP_TRACE, diagnostics)
+    nhl_roster_update.cpp # NHL: the server's roster for online games outside leagues
     nhl_groups.cpp     # NHL: Season groups (conferences / divisions) for pack leagues (#335)
     nhl_clock.cpp      # NHL: regular-season 3-on-3 overtime in real time (OTRT)
     nhl_gmconnected.cpp   # NHL: GM Connected with a self-hosted server (GMC)
