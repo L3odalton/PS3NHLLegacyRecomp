@@ -191,6 +191,23 @@ HOOKS += [
     },
 ]
 
+# Entry draft with 32 teams: func_00E71B1C asks the server for the draft list of every team (draftlist/list),
+# teams 0..29 only; teams 30 and 31 would draft from no list. The loop runs to 32.
+HOOKS += [
+    {
+        "name": "DRAFTLIST-32",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_00E71B1C(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on;   /* [NHL-GMC32] */',
+        "edits": [
+            ("loc_00E71BA0:",
+             "        if (nhl_t32_on && (int32_t)ctx->gpr[26] >= 0x1E && (int32_t)ctx->gpr[26] < 0x20) goto loc_00E71BA0_t32;   /* [NHL-GMC32] hand-added: 32 teams */"),
+            ("if (!((int64_t)((int32_t)ctx->gpr[26]) < (int64_t)((int64_t)0x1E))) goto loc_00E71CB8;",
+             "loc_00E71BA0_t32:;   /* [NHL-GMC32] hand-added */"),
+        ],
+    },
+]
+
 # Online league with 32 teams: the player cache keeps one "loaded" byte per team at cache+0x38, 31 of them (team -1
 # and the NHL teams 0-29). The loop that loads every team's players on entering a league (func_002492B0, scan
 # func_003E652C) therefore never loaded the teams 30 and 31; their organisation rosters were then built from the
