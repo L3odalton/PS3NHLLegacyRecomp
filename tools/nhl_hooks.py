@@ -173,6 +173,54 @@ HOOKS += [
     },
 ]
 
+# Online league with 32 teams: the player cache keeps one "loaded" byte per team at cache+0x38, 31 of them (team -1
+# and the NHL teams 0-29). The loop that loads every team's players on entering a league (func_002492B0, scan
+# func_003E652C) therefore never loaded the teams 30 and 31; their organisation rosters were then built from the
+# few cached players (farm and prospects), and the client wrote those rosters to the server. The cache gets room
+# for 33 bytes (0x58 -> 0x60), the constructor clears them and the scan covers them.
+HOOKS += [
+    {
+        "name": "PLAYERCACHE-32-ALLOC",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_003DEFA0(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on;   /* [NHL-GMC32] */',
+        "edits": [
+            ("ctx->gpr[3] = (int64_t)(int32_t)(0x58);",
+             "        if (nhl_t32_on) ctx->gpr[3] = (int64_t)(int32_t)(0x60);   /* [NHL-GMC32] hand-added: room for the loaded bytes of teams 30 and 31 */"),
+        ],
+    },
+    {
+        "name": "PLAYERCACHE-32-ALLOC2",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_003DF020(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on;   /* [NHL-GMC32] */',
+        "edits": [
+            ("ctx->gpr[3] = (int64_t)(int32_t)(0x58);",
+             "        if (nhl_t32_on) ctx->gpr[3] = (int64_t)(int32_t)(0x60);   /* [NHL-GMC32] hand-added: room for the loaded bytes of teams 30 and 31 */"),
+        ],
+    },
+    {
+        "name": "PLAYERCACHE-32-CLEAR",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_003DED34(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on;   /* [NHL-GMC32] */',
+        "edits": [
+            ("ctx->gpr[3] = (int64_t)(int32_t)(0x1F);",
+             "        if (nhl_t32_on) ctx->gpr[3] = (int64_t)(int32_t)(0x21);   /* [NHL-GMC32] hand-added: clear 33 loaded bytes */"),
+        ],
+    },
+    {
+        "name": "PLAYERCACHE-32-SCAN",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_003E652C(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on;   /* [NHL-GMC32] */',
+        "edits": [
+            ("if (((int64_t)((int32_t)ctx->gpr[6]) < (int64_t)((int64_t)0x1F))) goto loc_003E6538;",
+             "        if (nhl_t32_on && (int32_t)ctx->gpr[6] < 0x21) goto loc_003E6538;   /* [NHL-GMC32] hand-added: teams 30 and 31 */"),
+        ],
+    },
+]
+
 # Period advance with 32 teams: the progress text "<X> of <N>" (func_00F3D184, the 32-team copy runs its loop to
 # 32) still got 30 as N.
 HOOKS += [
