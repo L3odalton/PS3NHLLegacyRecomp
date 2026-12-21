@@ -14,6 +14,14 @@ border (JPG crests) is made transparent. The textures are RefPack-compressed so 
 biggest stock one (bigger files overran the game's logo buffer, #333 tmplay24/30); the calendar icon is
 5-bit colour for the same reason. A preview sheet (<out>/logo_preview.png) shows all of them.
 
+Small crest as banner: with a second colour (`color2 = RRGGBB` next to `color` in the team's [team] section) the
+small logo (kind s) is drawn like the game's own list logos: a rounded glossy strip in the team's `color`
+(dark towards both ends, slightly mixed towards `color2` at the bottom), a thin light rim tinted with
+`color2`, a gloss on the upper half, and the crest large, clipped to the strip. Without `color2` the small
+logo stays the plain crest. `--kinds s` (any of t d c s w) builds only those kinds, for example
+    python tools/nhl_teampack_logos.py --cache ... --ini <pack>.ini --logos <dir> --out <mod>/USRDIR --existing --kinds s
+(with --kinds the jersey previews and logo_preview.png are not written).
+
 A team without an image (or every team, without --logos) gets a placeholder logo (#336): a disc in the
 team's `color` (RRGGBB, default light grey) with its `abbr` on it.
 
@@ -232,7 +240,51 @@ def fit(im, bw, bh):
     return im.resize((max(1, round(im.width * s)), max(1, round(im.height * s))), Image.LANCZOS)
 
 
-def compose(logo, prefix, frac, W, H):
+def _mix(a, b, t):
+    return a * (1 - t) + b * t
+
+
+def banner(logo, c1, c2, W=128, H=64):
+    """The small-list banner (kind s) as the game's own ones, measured from them: a strip x 7..120, y 9..54
+    with corner radius about 6, primary colour fading to dark at both ends, a gloss on the upper half
+    (y 12..30, brightening towards the seam at y 31), a thin rim, the crest large and clipped to the strip.
+    c1, c2: (r, g, b) primary / secondary colour."""
+    SS = 4
+    x0, x1, y0, y1, rad, seam = 7, 121, 9, 55, 6.0, 31
+    m = Image.new("L", (W * SS, H * SS), 0)
+    ImageDraw.Draw(m).rounded_rectangle((x0 * SS, y0 * SS, x1 * SS - 1, y1 * SS - 1), rad * SS, fill=255)
+    mask = np.array(m.resize((W, H), Image.LANCZOS), np.float32) / 255.0
+    inner = np.array(m.filter(ImageFilter.MinFilter(2 * SS + 1)).resize((W, H), Image.LANCZOS), np.float32) / 255.0
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    c1 = np.array(c1, np.float32)[None, None]
+    c2 = np.array(c2, np.float32)[None, None]
+    t = np.clip((yy - y0) / (y1 - y0), 0, 1)[..., None]
+    base = _mix(c1, c2, 0.15 * t)                      # mixes towards the accent at the bottom
+    g = np.clip((yy - 12) / (seam - 12 - 1), 0, 1)[..., None]            # gloss: 0 at the top, 1 at the seam
+    shade = (1.0 - 0.10 * np.clip((yy - seam) / (y1 - seam), 0, 1))[..., None]   # slightly darker towards the bottom
+    gl = 0.08 + 0.20 * g                                                  # white gloss on the upper half
+    upper = base * 0.92 * (1 - gl) + 255 * gl
+    col = np.where((yy < seam)[..., None], upper, base * shade)
+    d = np.minimum(xx - x0, x1 - 1 - xx)                                  # both ends fade to dark within ~26 px
+    col = col * (0.28 + 0.72 * np.clip(d / 26.0, 0, 1) ** 1.2)[..., None]
+    rim = np.clip(mask - inner, 0, 1)[..., None]                          # 1 px outer ring
+    rimcol = _mix(np.full(3, 255, np.float32), c2[0, 0], 0.3)[None, None]
+    col = col * (1 - 0.4 * rim) + rimcol * 0.4 * rim
+    strip = np.concatenate([col.clip(0, 255), mask[..., None] * 255], -1).astype(np.uint8)
+    out = Image.fromarray(strip, "RGBA")
+    # crest: large (height about 1.35 x the strip, width up to the strip), clipped to the strip
+    lg = fit(logo, (x1 - x0) * 1.0, (y1 - y0) * 1.35)
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    layer.alpha_composite(lg, ((W - lg.width) // 2, (y0 + y1 - lg.height) // 2))
+    la = np.array(layer, np.float32)
+    la[..., 3] *= mask
+    out.alpha_composite(Image.fromarray(la.astype(np.uint8), "RGBA"))
+    return out
+
+
+def compose(logo, prefix, frac, W, H, colors=None):
+    if prefix == "s" and colors:
+        return banner(logo, colors[0], colors[1], W, H)
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     if frac is None:   # wide: the crest large, faded, right of centre
         big = fit(logo, W * 1.6, H * 1.6)
@@ -272,7 +324,13 @@ def pack_teams(ini):
         except ValueError:
             return 0xE0E0E0
     # plain = the game dresses the team in plain uniforms: a `color`, or no `source` of its own
-    return [(t["abbr"], int(t["art"]), colour(t), "color" in t or "colour" in t or "source" not in t)
+    def colour2(t):   # (primary, secondary) as RGB tuples when both are given, else None
+        try:
+            c1, c2 = int(t.get("color", t.get("colour", "")), 16), int(t.get("color2", t.get("colour2", "")), 16)
+        except ValueError:
+            return None
+        return tuple((c >> 16 & 255, c >> 8 & 255, c & 255) for c in (c1, c2))
+    return [(t["abbr"], int(t["art"]), colour(t), "color" in t or "colour" in t or "source" not in t, colour2(t))
             for t in teams if "abbr" in t and "art" in t]
 
 
@@ -324,12 +382,15 @@ def main():
     ap.add_argument("--ini", required=True, help="the team pack .ini (abbr + art of each team)")
     ap.add_argument("--logos", default=None, help="folder with <abbr>.png / .jpg (teams without one get a placeholder)")
     ap.add_argument("--out", required=True, help="the mod's USRDIR folder")
+    ap.add_argument("--kinds", default="tdcsw", help="build only these kinds (letters of t d c s w); default all")
     ap.add_argument("--existing", action="store_true",
                     help="[NHL-LC] also take art ids of the game's own teams (0..421): new logos for an existing team")
     a = ap.parse_args()
     f, idx = eb_index(a.cache)
     tmpls = []
-    for folder, p, frac in KINDS:
+    kinds = [k for k in KINDS if k[1] in a.kinds]
+    full = len(kinds) == len(KINDS)
+    for folder, p, frac in kinds:
         off, sz = idx[f"fe/ion/artassets/{folder}/{p}{TEMPLATE_ART}.big"]
         f.seek(off)
         b = f.read(sz)
@@ -339,7 +400,7 @@ def main():
         tmpls.append((folder, p, frac, b, d, w, h))
     sheet, missing = [], []
     ptmpl = None
-    for abbr, art, rgb, plain in pack_teams(a.ini):
+    for abbr, art, rgb, plain, cols in pack_teams(a.ini):
         src = a.logos and next((os.path.join(a.logos, abbr + x) for x in (".png", ".jpg", ".jpeg")
                                 if os.path.exists(os.path.join(a.logos, abbr + x))), None)
         if not (422 <= art <= 511 or (a.existing and 0 <= art < 422)):
@@ -351,7 +412,7 @@ def main():
             logo = placeholder_logo(abbr, rgb)
         row = []
         for folder, p, frac, b, d, w, h in tmpls:
-            img = compose(logo, p, frac, w, h)
+            img = compose(logo, p, frac, w, h, cols)
             dds = dds_bytes(d, img)
             out = with_texture(b, refpack_compress(dds))
             e = texture_entry(out)
@@ -361,7 +422,7 @@ def main():
             open(os.path.join(od, f"{p}{art}.big"), "wb").write(out)
             row.append(img)
         njp = 0
-        if plain:   # jersey select: jersey_<0 NHL / 1 other>_<art>_<variant>.big, the plain colour
+        if plain and full:   # jersey select: jersey_<0 NHL / 1 other>_<art>_<variant>.big, the plain colour
             if ptmpl is None:
                 ptmpl = preview_template(f, idx)
             img = plain_preview(ptmpl, rgb)
@@ -375,10 +436,10 @@ def main():
                     njp += 1
             row.append(img)
         sheet.append(row)
-        print(f"{abbr:6} art {art}: 5 files{'' if src else ' (placeholder)'}{f', {njp} jersey previews' if njp else ''}")
+        print(f"{abbr:6} art {art}: {len(kinds)} files{'' if src else ' (placeholder)'}{f', {njp} jersey previews' if njp else ''}")
     if missing:
         print("placeholder logos (no image) for:", ", ".join(missing))
-    if sheet:
+    if sheet and full:
         cw = max(sum(im.width // 2 for im in row) + 5 * len(row) for row in sheet)
         ch = max(im.height // 2 for row in sheet for im in row) + 5
         S = Image.new("RGBA", (cw, ch * len(sheet)), (90, 90, 90, 255))
