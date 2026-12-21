@@ -229,3 +229,23 @@ extern "C" void nhl_gmc_team_order(uint32_t list)
     fprintf(stderr, "[online] league creation: team list of 64 ids, 32 teams in the selection\n");
     fflush(stderr);
 }
+
+/* [NHL-LC] GM Connected, team selection of a new league: the panel pages
+ * through panel+0x88 entries, a count it takes from the game's own database
+ * (30 NHL teams), while the entries come from the list it has just fetched
+ * (panel+0x7C -> vector begin / end, records of 0x94 bytes, built by
+ * func_00E8E1F0). With 32 teams the last two entries could not be reached.
+ * The count follows the list. Hook: tools/nhl_hooks.py GMC-SELECTCOUNT. */
+extern "C" void nhl_gmc_select_count(uint32_t panel)
+{
+    const uint32_t list = vm_read32(panel + 0x7C);
+    if (list == 0) return;
+    const uint32_t begin = vm_read32(list), end = vm_read32(list + 4);
+    if (begin == 0 || end <= begin) return;
+    const uint32_t n = (end - begin) / 0x94;
+    if (n == 0 || n > 64) return;
+    const uint32_t before = vm_read32(panel + 0x88);
+    vm_write32(panel + 0x88, n);
+    fprintf(stderr, "[online] team selection: %u entries in the list, the panel counted %u\n", n, before);
+    fflush(stderr);
+}

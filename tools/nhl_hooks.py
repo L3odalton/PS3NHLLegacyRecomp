@@ -173,6 +173,22 @@ HOOKS += [
     },
 ]
 
+# GM Connected, team selection of a new league (nhl_online.cpp): the panel (func_00EE36A4, event 7) fetches the
+# list of selectable teams into this+0x7C, but pages through as many entries as the game's own database has NHL
+# teams (this+0x88, set in func_00EE2304). The count follows the list.
+HOOKS += [
+    {
+        "name": "GMC-SELECTCOUNT",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_00EE36A4(ppu_context* ctx) {",
+        "before_func": 'extern "C" void nhl_gmc_select_count(uint32_t panel);   /* [NHL-GMC32] */',
+        "edits": [
+            ("ctx->lr = 0x00EE3744; func_004F7308(ctx); DRAIN_TRAMPOLINE(ctx);",
+             "        nhl_gmc_select_count((uint32_t)ctx->gpr[31]);   /* [NHL-GMC32] hand-added: as many entries as the list holds, nhl_online.cpp */"),
+        ],
+    },
+]
+
 # League set-up trace, team selection of a new online league: who builds and who reads the selection list.
 HOOKS += [
     {
