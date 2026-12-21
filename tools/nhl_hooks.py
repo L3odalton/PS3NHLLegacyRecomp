@@ -410,6 +410,23 @@ HOOKS += [
     },
 ]
 
+# GM Connected, one player (GET player/<id>/info, func_0023BCC0): the reply buffer is 0x1400 = 5120 bytes and a
+# larger reply is dropped whole ("This EA server is currently not available"). A player's record is 5.1 KB of JSON
+# and grows with every two-digit value: a goalie drafted by team 30 in round 3 came to 5123 bytes and ended the
+# period advance of the day after the first draft; every record up to 5116 bytes had been taken.
+HOOKS += [
+    {
+        "name": "PLAYER-INFO-BUFFER",
+        "marker": "[NHL-PLAYERBUF]",
+        "func": "void func_0023BCC0(ppu_context* ctx) {",
+        "before_func": "",
+        "edits": [
+            ("ctx->gpr[10] = (int64_t)(int32_t)(0x1400);",
+             "        ctx->gpr[10] = (int64_t)(int32_t)(0x2000);   /* [NHL-PLAYERBUF] hand-added: reply buffer 5120 -> 8192 bytes, a player record of 5123 bytes did not fit */"),
+        ],
+    },
+]
+
 # League set-up trace (nhl_league_setup_trace.cpp, off unless NHL_LEAGUE_SETUP_TRACE=1): the state write, the two
 # offline set-up functions, the online one and the date builder. Read only.
 HOOKS += [
