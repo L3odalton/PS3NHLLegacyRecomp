@@ -276,6 +276,23 @@ HOOKS += [
     },
 ]
 
+# Online league: player/draftable/<year> (func_0024D4C4, sent by func_0172C794) reads the reply into 8000 bytes,
+# about 1600 ids. The junior pool of a larger roster (1624 draftable players, 8107 bytes) did not fit: at the
+# season change the client asked three times and then stopped without a message. 0x4000 holds the 2000 ids the
+# parser's array (func_01732808) takes; the server sends no more than that.
+HOOKS += [
+    {
+        "name": "DRAFTABLE-LIST-BUFFER",
+        "marker": "[NHL-DRAFTBUF]",
+        "func": "void func_0024D4C4(ppu_context* ctx) {",
+        "before_func": "",
+        "edits": [
+            ("ctx->gpr[10] = (int64_t)(int32_t)(0x1F40);",
+             "        ctx->gpr[10] = (int64_t)(int32_t)(0x4000);   /* [NHL-DRAFTBUF] hand-added: reply buffer 8000 -> 0x4000 bytes, 1624 draftable ids did not fit */"),
+        ],
+    },
+]
+
 # League set-up trace (nhl_league_setup_trace.cpp, off unless NHL_LEAGUE_SETUP_TRACE=1): the state write, the two
 # offline set-up functions, the online one and the date builder. Read only.
 HOOKS += [
