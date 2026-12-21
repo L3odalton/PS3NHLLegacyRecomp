@@ -187,6 +187,21 @@ HOOKS += [
     },
 ]
 
+# Online leagues (nhl_groups.cpp): a league's season comes from its server, not from the player's mod. Every league,
+# online or not, is loaded through this function, once per tier.
+HOOKS += [
+    {
+        "name": "LEAGUE-SEASON",
+        "marker": "[NHL-SEASON]",
+        "func": "void func_00272BD4(ppu_context* ctx) {",
+        "before_func": 'extern "C" void nhl_t32_league_season(ppu_context* ctx);   /* [NHL-SEASON] */',
+        "edits": [
+            ("ctx->gpr[31] = vm_read32(ctx->gpr[31] + -0x6674);",
+             "        nhl_t32_league_season(ctx);   /* [NHL-SEASON] hand-added: the league's own season, nhl_groups.cpp */"),
+        ],
+    },
+]
+
 # Period advance: after the last game of a job the client looks up one game more and finds none; the record it
 # then uses is uninitialised stack, both teams read as -16 (also -15, -24, -1 seen). The stock game asked the
 # server for that team, got nothing and went on. With 32 teams func_0028B9D0 went on to simulate it: no player

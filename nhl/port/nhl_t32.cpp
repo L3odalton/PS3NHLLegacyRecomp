@@ -47,6 +47,7 @@ extern "C" int nhl_t32_on = 0;
  * converter moves the game's years 2010 .. 2015+k-1, so a Be a GM / Be a Pro career keeps real
  * dates for k-1 seasons (2021-22: 5, 2026-27: 10, as Puck Peak's). */
 extern "C" int nhl_t32_k = 11;
+extern "C" int nhl_t32_own_k = 11;   /* [NHL-LC] the player's own season (mod or setting); _k follows the league on screen (nhl_groups.cpp) */
 
 extern "C" {
 extern int (*ps3_fs_guest_override)(const char* guest, char* out, size_t cap);
@@ -431,6 +432,7 @@ extern "C" void nhl_t32_boot(void)
         if (y >= 2021 && y <= 2026) nhl_t32_k = y - 2015;
         else printf("[boot] 32 teams: season %s not offered (2021-2026), using 2026-27\n", s);
     }
+    nhl_t32_own_k = nhl_t32_k;
     nhl_t32_on = 1;
     nhl_roster_convert = t32_convert;   /* [#330] the player's rosters become 32-team rosters as they load */
     nhl_roster_save32 = t32_save;       /* [#355] 30-team rosters saved back with 5-bit rights */

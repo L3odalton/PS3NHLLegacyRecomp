@@ -39,7 +39,7 @@
 #include "nhl_t32_sched.inc"
 
 extern "C" int nhl_t32_on;
-extern "C" int nhl_t32_k;
+extern "C" int nhl_t32_k, nhl_t32_own_k;   /* the league on screen; the player's own files */
 /* The roster's Coachella Valley / Henderson slots (farm keys 62 / 63); Puck Peak's 234 / 235. */
 extern "C" int nhl_t32_farm[2] = { 234, 235 };
 
@@ -413,8 +413,8 @@ bool t32_league_calendars(std::vector<uint8_t>& db, uint32_t& dbsize, std::strin
 {
     std::vector<Row> rows;
     int star = 0, star_day = 0;
-    if (!season_rows(2015 + nhl_t32_k, rows, star, star_day)) { err = "no schedule for the season"; return false; }
-    const std::vector<Row> fut = future_rows(rows), ahl = ahl_rows(2015 + nhl_t32_k);
+    if (!season_rows(2015 + nhl_t32_own_k, rows, star, star_day)) { err = "no schedule for the season"; return false; }
+    const std::vector<Row> fut = future_rows(rows), ahl = ahl_rows(2015 + nhl_t32_own_k);
     Tab A;
     if (A.open(db, "AJKN") && A.cap() < ahl.size() && !nhlr_resize(db, dbsize, "AJKN", 1180, 0)) { err = nhl_roster_last_error; return false; }
     Tab B;
@@ -526,7 +526,7 @@ static int t32_relocate_clubs(std::vector<uint8_t>& db, const std::vector<std::v
 int t32_convert(std::vector<uint8_t>& db_in, uint32_t& dbsize_in)
 {
     if (!nhl_t32_on) return 0;
-    const int k = nhl_t32_k, year = 2015 + k;
+    const int k = nhl_t32_own_k, year = 2015 + k;
     std::vector<std::vector<uint32_t>> on_team;
     int cv = -1, hn = -1;
     {
@@ -789,7 +789,7 @@ extern "C" int nhl_t32_convert_file(const char* in_path, const char* out_path, i
     std::vector<uint8_t> db; uint32_t dbsize = 0;
     if (!rd || !nhlr_unpack(in.data(), in.size(), db, dbsize)) { fprintf(stderr, "unpack: %s\n", nhl_roster_last_error); return 0; }
     for (const char* t : { "ihmS", "byED" }) nhlr_resize(db, dbsize, t, calendar_rows, 0xDB);
-    nhl_t32_on = 1; nhl_t32_k = year - 2015;
+    nhl_t32_on = 1; nhl_t32_k = nhl_t32_own_k = year - 2015;
     if (t32_convert(db, dbsize) <= 0) return 0;
     uint8_t* o = nullptr; size_t on = 0;
     if (!nhlr_pack(in.data(), db, dbsize, &o, &on)) { fprintf(stderr, "pack: %s\n", nhl_roster_last_error); return 0; }

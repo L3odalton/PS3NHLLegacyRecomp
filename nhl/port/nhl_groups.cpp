@@ -110,6 +110,40 @@ static void gcall(ppu_context* ctx, void (*f)(ppu_context*), uint64_t a3, uint64
     f(ctx); DRAIN_TRAMPOLINE(ctx);
 }
 
+/* [NHL-LC] The season of an online league. Its roster, dates, caps and schedule come from the server; only the
+ * years the game shows and the ages it counts hang on nhl_t32_k, one number for the whole program. So that one
+ * player can be in leagues of different seasons, the number is set when a league is loaded: online the server
+ * names the league's first autumn year in a state of its own, 110 (the game's own end at 105); a server that
+ * does not know it, and every offline league, gets the season of the player's mod or settings.
+ * Hook: tools/nhl_hooks.py LEAGUE-SEASON in func_00272BD4, where r31 holds the states' manager and r30 the
+ * competition (+4 its league, +8 its tier). func_0022BC08(manager, type, out, league, tier, 0) reads a state
+ * and returns 1 when it is there. */
+extern "C" int nhl_t32_on, nhl_t32_k, nhl_t32_own_k;
+extern "C" void nhl_t32_league_season(ppu_context* ctx)
+{
+    static const uint32_t kStateSeason = 110;
+    if (!nhl_t32_on) return;
+    int k = nhl_t32_own_k;
+    if (vm_base[0x0240BD24]) {
+        const uint64_t manager = ctx->gpr[31], lr = ctx->lr;
+        uint64_t regs[32];
+        for (int i = 0; i < 32; i++) regs[i] = ctx->gpr[i];
+        const uint32_t league = rd32((uint32_t)regs[30] + 4);
+        ctx->gpr[1] -= 0x100;                      /* a frame of our own: back chain at +0, the value at +0x80 */
+        const uint32_t sp = (uint32_t)ctx->gpr[1];
+        wr32(sp, 0); wr32(sp + 4, (uint32_t)regs[1]);
+        wr32(sp + 0x80, 0);
+        ctx->gpr[7] = 0; ctx->gpr[8] = 0;          /* tier 0 */
+        gcall(ctx, func_0022BC08, manager, kStateSeason, sp + 0x80, (uint64_t)(int64_t)(int32_t)league);
+        const int year = (int)rd32(sp + 0x80);
+        for (int i = 0; i < 32; i++) ctx->gpr[i] = regs[i];
+        ctx->lr = lr;
+        if (year > 2015 && year < 2100) k = year - 2015;
+    }
+    if (k != nhl_t32_k) printf("[season] league loaded: %d-%02d\n", 2015 + k, (2016 + k) % 100);
+    nhl_t32_k = k;
+}
+
 /* [NHL-335] clinch letters for pack leagues. func_0037CFC4 (standings view: DB query at view+8, col 9 =
  * league-local team, col 0x88 = stored status 3 X / 4 Y / 5 Z, 0..2 none) hooked at its return. The
  * stored status is wrong for pack leagues (tmplay80/83: every East team X at GP 51), so it is
