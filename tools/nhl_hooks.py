@@ -173,6 +173,25 @@ HOOKS += [
     },
 ]
 
+# GM Connected, team selection of a new league: the model's constructor (func_00E8EA90) builds the vector that maps
+# a position of the selection to a team id (this+0x244): 0, 2..29, 1. With 32 teams the positions 30 and 31 read
+# past its end and the selection showed the 30 old teams only. The loop runs to 31 and the vector gets the same
+# order as the list of func_00E8E1F0 (nhl_gmc_team_order, nhl_online.cpp).
+HOOKS += [
+    {
+        "name": "GMC-SELECTMAP",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_00E8EA90(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on; extern "C" void nhl_gmc_team_order(uint32_t list);   /* [NHL-GMC32] */',
+        "edits": [
+            ("loc_00E8EBB0:",
+             "        if (nhl_t32_on && (int32_t)ctx->gpr[28] < 0x1F) goto loc_00E8EB68;   /* [NHL-GMC32] hand-added: ids up to 31 */"),
+            ("loc_00E8EBFC:",
+             "        nhl_gmc_team_order(vm_read32(ctx->gpr[31] + 0x244));   /* [NHL-GMC32] hand-added: the selection order of 32 teams, nhl_online.cpp */"),
+        ],
+    },
+]
+
 # GM Connected, team selection of a new league (nhl_online.cpp): the panel (func_00EE36A4, event 7) fetches the
 # list of selectable teams into this+0x7C, but pages through as many entries as the game's own database has NHL
 # teams (this+0x88, set in func_00EE2304). The count follows the list.

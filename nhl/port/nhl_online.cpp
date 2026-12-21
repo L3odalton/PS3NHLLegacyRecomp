@@ -226,7 +226,7 @@ extern "C" void nhl_gmc_team_order(uint32_t list)
         26, 27, 28, 31, 29, 1,
     };
     for (uint32_t i = 0; i < 32; i++) vm_write32(list + 4 * i, order[i]);
-    fprintf(stderr, "[online] league creation: team list of 64 ids, 32 teams in the selection\n");
+    fprintf(stderr, "[online] league creation: 32 teams in selection order written at %08X\n", list);
     fflush(stderr);
 }
 
