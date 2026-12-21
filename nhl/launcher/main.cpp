@@ -543,6 +543,15 @@ struct App {
         set_mod_order(install.wstring(), names);
     }
 
+    // [NHL-LC] The 32-team season the game starts with: that of the highest mod that brings one (the game
+    // reads its season file before the two settings), else the setting; 0 = the stock 30 teams.
+    int mod_season() const
+    {
+        for (const ModInfo& m : mods) if (m.enabled && m.season) return m.season;
+        return 0;
+    }
+    int season() const { const int y = mod_season(); return y ? y : team32 ? 2021 + team32_season : 0; }
+
     void refresh_mods()
     {
         if (!mods_dirty) return;
@@ -703,7 +712,7 @@ struct App {
         std::wstring cmd = L"\"" + exe.wstring() + L"\" -watch-stdin -server \"" + widen(url) + L"\" -bind " + widen(bind);
         // [NHL-LC] What this game plays beyond the stock game: the server offers the leagues of that
         // profile only (a 32-team league holds team ids the stock game does not have, and the other way).
-        if (team32) cmd += L" -profile t32-" + std::to_wstring(2021 + team32_season);
+        if (const int year = season()) cmd += L" -profile t32-" + std::to_wstring(year);
         const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
                                        install.c_str(), &si, &pi);
         CloseHandle(in_r);
@@ -1297,7 +1306,8 @@ void draw_patch(App& app, float cw)
                               "Puck Peak's 32-team patch. Adds Seattle and Vegas to Season and Be a GM, "
                               "with the real schedule of the chosen season. Rosters are converted on load: "
                               "Seattle and Vegas go to slots 30 and 31, Coachella Valley and Henderson "
-                              "become custom teams. Saves made with this on need it on.", cw);
+                              "become custom teams. Saves made with this on need it on.", cw,
+                              app.mod_season() ? "set by a mod" : nullptr);
     static const char* const t32_seasons[] = { "2021-22", "2022-23", "2023-24", "2024-25", "2025-26", "2026-27" };
     changed |= ui::choice_row("32 teams: season", &app.team32_season, t32_seasons, 6,
                               "Sets the year in the menus, player ages and contract years. Pick the season "

@@ -46,6 +46,7 @@ struct ModInfo {
     int files = 0;
     bool enabled = true;
     bool roster = false;   // has roster\SYS-DATA (#257)
+    int season = 0;        // [NHL-LC] the autumn year of USRDIR\season\season.txt, 0 = none
 };
 // Mods in <install>\mods with their on/off state from nhl_settings.ini [mods], in
 // load order: [launcher] mod_order = names joined by '|' (no file name can hold one),

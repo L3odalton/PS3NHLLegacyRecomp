@@ -667,6 +667,18 @@ bool install_complete(const std::wstring& install_dir)
            fs::exists(inst / "data" / "update" / "USRDIR" / "EBOOT.BIN", ec);
 }
 
+// [NHL-LC] The "year = 2026" line of a mod's season file (the game reads the rest, nhl_t32_roster.cpp).
+static int season_year(const fs::path& file)
+{
+    FILE* f = _wfopen(file.c_str(), L"rb");
+    if (!f) return 0;
+    char line[256];
+    int year = 0;
+    while (!year && fgets(line, sizeof line, f)) sscanf(line, " year = %d", &year);
+    fclose(f);
+    return year;
+}
+
 std::vector<ModInfo> list_mods(const std::wstring& install_dir)
 {
     const fs::path inst = install_dir;
@@ -683,6 +695,7 @@ std::vector<ModInfo> list_mods(const std::wstring& install_dir)
             if (f->is_regular_file(ec)) m.files++;
         m.enabled = ini.get("mods", m.name, "1") != "0";
         m.roster = fs::is_regular_file(it->path() / "roster" / "SYS-DATA", ec);
+        m.season = season_year(it->path() / "USRDIR" / "season" / "season.txt");
         out.push_back(std::move(m));
     }
     // Load order: [launcher] mod_order first, then the rest alphabetically.
