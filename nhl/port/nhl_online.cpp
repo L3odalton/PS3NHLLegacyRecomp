@@ -209,6 +209,24 @@ extern "C" int nhl_online_skip_roster_check(uint32_t team)
     return 1;
 }
 
+/* [NHL-LC] The roster check before an online game.
+ *
+ * func_00F1C448 compares the version of the loaded roster with the one the
+ * server names and offers EA's roster download when they differ. One version
+ * for a whole server cannot fit players with different rosters (30 and 32
+ * teams), and whoever runs the server had to read it from a game log. The
+ * game has a switch for the check, the tweak gEnableRosterDownload (object
+ * 0x02329304, its value the byte at +0x1D): off, the check passes. Two
+ * players still need the same roster: the matchmaking request carries its
+ * version as an exact-match rule, which the server pairs by. The switch gets
+ * its default (on) while the game starts, so it is turned off at the check
+ * itself. Hook: tools/nhl_hooks.py ROSTER-CHECK-OFF at the entry of
+ * func_00F1C448. */
+extern "C" void nhl_online_roster_check_off(void)
+{
+    vm_base[0x02329304 + 0x1D] = 0;
+}
+
 /* [NHL-LC] GM Connected, creating a league with 32 teams.
  * func_00E8E1F0 builds the id list of the template's team/info request
  * (0, 2..29, 1, then the farm ids) and the team selection from the list's

@@ -173,6 +173,20 @@ HOOKS += [
     },
 ]
 
+# Online play (nhl_online.cpp): the roster check before a game always passes, the server needs no roster version.
+HOOKS += [
+    {
+        "name": "ROSTER-CHECK-OFF",
+        "marker": "[NHL-ROSTERCHECK]",
+        "func": "void func_00F1C448(ppu_context* ctx) {",
+        "before_func": 'extern "C" void nhl_online_roster_check_off(void);   /* [NHL-ROSTERCHECK] */',
+        "edits": [
+            ("void func_00F1C448(ppu_context* ctx) {",
+             "        nhl_online_roster_check_off();   /* [NHL-ROSTERCHECK] hand-added: the game's own switch, off, nhl_online.cpp */"),
+        ],
+    },
+]
+
 # Period advance: after the last game of a job the client looks up one game more and finds none; the record it
 # then uses is uninitialised stack, both teams read as -16 (also -15, -24, -1 seen). The stock game asked the
 # server for that team, got nothing and went on. With 32 teams func_0028B9D0 went on to simulate it: no player
