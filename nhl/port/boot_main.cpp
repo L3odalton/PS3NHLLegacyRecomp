@@ -1938,6 +1938,7 @@ extern "C" uint32_t ppu_hle_inject_base;   /* vm.h; set in main() below */
 extern "C" int nhl_skip_intro(void);       /* nhl_hle.cpp, #297 */
 extern "C" void nhl_roster_boot(void);     /* nhl_roster.cpp, #328 */
 extern "C" void nhl_t32_boot(void);        /* nhl_t32.cpp, #329 */
+extern "C" int nhl_t32_convert_file(const char* in_path, const char* out_path, int year, unsigned calendar_rows);   /* nhl_t32_roster.cpp */
 extern "C" void nhl_stock_names_boot(void); /* nhl_t32.cpp, #331 */
 extern "C" void nhl_online_boot(void);       /* nhl_online.cpp */
 extern "C" void nhl_more_leagues_boot(void); /* nhl_t32.cpp, #332 */
@@ -1954,6 +1955,14 @@ int main(int argc, char** argv)
     const char* username = NULL;
     const char* psnr = NULL;
     const char* config = NULL;
+    /* [NHL-LC] --convert-roster IN OUT YEAR: write the 32-team roster the game would load from the roster
+     * file IN for the season starting in YEAR, without starting the game (the league server takes its
+     * master data from such a file). Exit code 0 = written. */
+    if (argc == 5 && !strcmp(argv[1], "--convert-roster")) {
+        const int ok = nhl_t32_convert_file(argv[2], argv[3], atoi(argv[4]), 1345);
+        printf(ok ? "roster written: %s\n" : "roster not converted: %s\n", ok ? argv[3] : argv[2]);
+        return ok ? 0 : 1;
+    }
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         const char** flag = !strncmp(a, "--username", 10) ? &username

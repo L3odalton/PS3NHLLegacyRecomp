@@ -197,11 +197,63 @@ extern "C" void nhl_online_boot(void)
  * comes whole from the server (team/60/roster, team/61/roster), so for these
  * two teams the check is skipped in online leagues. Hook: tools/nhl_hooks.py
  * ALLSTAR-ROSTER at the entry of func_00218774. */
+extern "C" int nhl_t32_on;   /* nhl_t32.cpp */
 extern "C" int nhl_online_skip_roster_check(uint32_t team)
 {
     if (vm_base[0x0240BD24] == 0) return 0;   /* offline league: the stock path */
-    if (team != 60 && team != 61) return 0;
+    /* [NHL-LC] the all-star teams follow the league teams: 60 / 61, with 32 teams 64 / 65 */
+    const uint32_t first = nhl_t32_on ? 64 : 60;
+    if (team != first && team != first + 1) return 0;
     fprintf(stderr, "[online] all-star team %u: organisation roster check skipped\n", team);
     fflush(stderr);
     return 1;
+}
+
+/* [NHL-LC] GM Connected, creating a league with 32 teams.
+ * func_00E8E1F0 builds the id list of the template's team/info request
+ * (0, 2..29, 1, then the farm ids) and the team selection from the list's
+ * first entries, in list order; stock that is the 30 NHL teams by city with
+ * Winnipeg (slot 1) last. The hook (tools/nhl_hooks.py GMC-TEAMSELECT) makes
+ * the list 64 ids long and the selection 32 teams; here the first 32 entries
+ * get the selection order: the stock order with Seattle (30) after San Jose
+ * (25) and Vegas (31) after Vancouver (28). `list` is the guest address of
+ * the vector's first element. */
+extern "C" void nhl_gmc_team_order(uint32_t list)
+{
+    if (!nhl_t32_on || list == 0) return;
+    static const uint8_t order[32] = {
+        0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30,
+        26, 27, 28, 31, 29, 1,
+    };
+    for (uint32_t i = 0; i < 32; i++) vm_write32(list + 4 * i, order[i]);
+    fprintf(stderr, "[online] league creation: 32 teams in selection order written at %08X\n", list);
+    fflush(stderr);
+}
+
+/* [NHL-LC] GM Connected, team selection of a new league: the panel pages
+ * through panel+0x88 entries, a count it takes from the game's own database
+ * (30 NHL teams), while the entries come from the list it has just fetched
+ * (panel+0x7C -> vector begin / end, records of 0x94 bytes, built by
+ * func_00E8E1F0). With 32 teams the last two entries could not be reached.
+ * The count follows the list. Hook: tools/nhl_hooks.py GMC-SELECTCOUNT. */
+extern "C" void nhl_gmc_select_count(uint32_t panel)
+{
+    const uint32_t list = vm_read32(panel + 0x7C);
+    if (list == 0) return;
+    const uint32_t begin = vm_read32(list), end = vm_read32(list + 4);
+    if (begin == 0 || end <= begin) return;
+    const uint32_t n = (end - begin) / 0x94;
+    if (n == 0 || n > 64) return;
+    const uint32_t before = vm_read32(panel + 0x88);
+    vm_write32(panel + 0x88, n);
+    fprintf(stderr, "[online] team selection: %u entries in the list, the panel counted %u\n", n, before);
+    fflush(stderr);
+}
+
+/* [NHL-GMC32] func_0028B9D0 (tools/nhl_hooks.py, ADVANCE-NO-TEAM-GAME): a game of the period advance whose team
+ * ids are negative is not simulated. */
+extern "C" void nhl_gmc_no_team_game(int home, int away)
+{
+    fprintf(stderr, "[online] period advance: game of the teams %d and %d left out (no such teams)\n", home, away);
+    fflush(stderr);
 }

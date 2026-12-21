@@ -49,6 +49,10 @@ int nhlr_resize(std::vector<uint8_t>& db, uint32_t& dbsize, const char name[4], 
 int nhlr_widen(std::vector<uint8_t>& db, uint32_t dbsize, nhl_db_depth_fn depth, void* user, int* widened);
 int nhlr_pack(const uint8_t* f, std::vector<uint8_t>& db, uint32_t dbsize, uint8_t** out, size_t* out_n);
 extern "C" const char* nhl_roster_last_error;
+/* [NHL-LC] The All-Star teams' own art ids. Two digits like 30 / 31 (the names inside a rendering file are
+ * renamed in place), and without team art in the game's archives (no jersey, logo, banner, centre ice). */
+extern "C" const int nhl_t32_star_art[2] = { 62, 63 };   /* nhl_t32_boot makes them aliases of 30 / 31 */
+static const int* const kStarArt = nhl_t32_star_art;
 
 namespace t32r {
 
@@ -288,6 +292,10 @@ const int kAhlPacific[4] = { 1, 7, 8, 13 };   /* league, leaguegroup, conference
 struct Club { const char* abbr[4]; const char* word[3]; };
 const Club kCoachella = { { "CV", "CVF", "CVB", nullptr }, { "Firebirds", "Coachella", nullptr } };
 const Club kHenderson = { { "HEN", "HSK", nullptr, nullptr }, { "Silver Knights", "Henderson", nullptr } };
+/* [NHL-LC] Roster families that keep the real All-Star teams in slots 30 / 31 hold these as custom teams. */
+const Club kSeattle = { { "SEA", nullptr, nullptr, nullptr }, { "Kraken", nullptr, nullptr } };
+const Club kVegas = { { "VGK", "VGS", nullptr, nullptr }, { "Golden Knights", nullptr, nullptr } };
+const Club kUtah = { { "UTM", "UTA", "UTAH", nullptr }, { "Mammoth", nullptr, nullptr } };
 
 /* The custom slot (222-251, switched on) named like `c`; with several, the one with most players. */
 int find_club(Tab& T, const std::vector<int>& members, const Club& c)
@@ -383,6 +391,72 @@ static bool roster_teams(std::vector<uint8_t>& db, Tab& T, Tab& P, std::vector<s
 
 int nhlr_narrow(std::vector<uint8_t>& db, uint32_t dbsize, const char t[4], const char f[4], unsigned to, int* blocked);
 
+/* [NHL-LC] A roster family that keeps the All-Star teams in slots 30 / 31 and Seattle / Vegas as custom
+ * teams (seen: the 2026-27 community roster, Kraken in 228, Golden Knights in 226, Utah's players in slot
+ * 22 under Arizona's name plus a custom "Mammoth"). The converter below expects Seattle / Vegas in 30 / 31,
+ * so this moves them there first:
+ *  - roster entries (ulGe): the All-Star lists go to EASHL 1 / 2 (220 / 221, where the converter puts the
+ *    All-Star teams), Seattle's / Vegas's entries take 30 / 31; an entry's key is team * 40 + n.
+ *  - player bio team (cPbu.BSXd = slot + 1) follows.
+ *  - team rows 30 / 31 get the club's names, rink, colours and audio; art id and art code stay (jerseys
+ *    and the name lookup go by them). The emptied custom teams are switched off.
+ *  - slot 22 gets Utah's names, rink and colours when the roster has a custom Utah team.
+ * Returns the number of roster entries moved to 30 / 31; 0 = not such a roster, nothing changed. */
+static int t32_relocate_clubs(std::vector<uint8_t>& db, const std::vector<std::vector<uint32_t>>& on_team)
+{
+    Tab T, P, U;
+    if (!T.open(db, "ttOk") || !P.open(db, "cPbu") || !U.open(db, "ulGe") || T.cnt() < 252) return 0;
+    std::vector<int> members(256);
+    for (int s = 0; s < 256; s++) members[s] = (int)on_team[s].size();
+    const int sea = find_club(T, members, kSeattle), veg = find_club(T, members, kVegas);
+    if (sea < 0 || veg < 0 || sea == veg || members[sea] < 15 || members[veg] < 15) return 0;
+    /* slots 30 / 31 are All-Star lists when their players also play for one of the clubs 0-29 */
+    std::vector<uint8_t> in_club(P.cnt(), 0);
+    for (int s = 0; s < 30; s++) for (uint32_t r : on_team[s]) in_club[r] = 1;
+    for (int s : { 30, 31 }) {
+        int both = 0;
+        for (uint32_t r : on_team[s]) both += in_club[r];
+        if (members[s] && both * 2 < members[s]) return 0;   /* a club of its own already */
+    }
+    const int to_of[4][2] = { { 30, 220 }, { 31, 221 }, { sea, 30 }, { veg, 31 } };
+    const F tm = U.f("BSXd"), key = U.f("XWot");
+    if (!tm.bits || !key.bits) return 0;
+    for (const auto& mv : to_of) if (members[mv[0]] > 40) return 0;
+    if (members[220] || members[221]) return 0;
+    int moved = 0;
+    for (const auto& mv : to_of) {      /* in this order: 30 / 31 are emptied before they are filled */
+        int n = 0;
+        for (uint32_t e = 0; e < U.cnt(); e++)
+            if ((int)U.get(e, tm) == mv[0]) {
+                U.set(e, tm, (uint64_t)mv[1]);
+                U.set(e, key, (uint64_t)mv[1] * 40 + n++);
+                if (mv[1] < 32) moved++;
+            }
+    }
+    {
+        const F bt = P.f("BSXd");
+        for (uint32_t r = 0; r < P.cnt(); r++) {
+            const int t = (int)P.get(r, bt) - 1;
+            if (t == sea) P.set(r, bt, 31); else if (t == veg) P.set(r, bt, 32);
+        }
+    }
+    struct Name { int slot, from; const char *full, *city, *abbr; };
+    const int utah = find_club(T, members, kUtah);
+    const Name names[3] = { { 30, sea, "Seattle Kraken", "Seattle", "SEA" }, { 31, veg, "Vegas Golden Knights", "Vegas", "VGK" },
+                            { 22, utah, "Utah Mammoth", "Utah", "UTA" } };
+    const F full = T.f("JkmY"), shrt = T.f("ITNQ"), abbr = T.f("nnsx"), on = T.f("NYKk");
+    static const char* const kLook[] = { "aDub", "Nzao", "AmXZ", "jeqM", "QWUE", "dfLX", "mHCi", "FvEq" };   /* rink, audio, colours */
+    for (const Name& x : names) {
+        if (x.from < 0) continue;
+        T.set_str(x.slot, full, x.full); T.set_str(x.slot, shrt, x.city); T.set_str(x.slot, abbr, x.abbr);
+        for (const char* n : kLook) { const F f = T.f(n); if (f.bits) T.set(x.slot, f, T.get(x.from, f)); }
+        if (x.slot >= 30) T.set(x.from, on, 0);
+    }
+    printf("[t32] roster: Seattle / Vegas moved from custom teams %d / %d to slots 30 / 31 (%d players), "
+           "All-Star lists to 220 / 221%s\n", sea, veg, moved, utah >= 0 ? ", slot 22 named Utah" : "");
+    return moved;
+}
+
 /* The converter (nhl_roster_convert while 32 teams are on). 1 = changed, 0 = left as it is.
  * [#355] A roster that is not converted (no Coachella Valley / Henderson: the stock roster or any
  * 30-team one) still gets its player rights (exhibitionplayerbiotable.proteam) in the 6 bits the
@@ -428,6 +502,10 @@ int t32_convert(std::vector<uint8_t>& db_in, uint32_t& dbsize_in)
     std::vector<uint8_t> db = db_in;
     uint32_t dbsize = dbsize_in;
     Tab T, P;
+    if (t32_relocate_clubs(db, on_team)) {
+        int cv2 = -1, hn2 = -1;
+        roster_teams(db, T, P, on_team, cv2, hn2);   /* who plays where, after the move */
+    }
     T.open(db, "ttOk"); P.open(db, "cPbu");
     const F wb = P.f("WBbd"), pos = P.f("aljv"), born = P.f("dnFq"), clen = P.f("GDhI"), cpay = P.f("dhKk");
     const F xlen = P.f("IrlK"), xpay = P.f("IzRv"), two = P.f("DVoL");
@@ -485,11 +563,30 @@ int t32_convert(std::vector<uint8_t>& db_in, uint32_t& dbsize_in)
         const F full = T.f("JkmY"), shrt = T.f("ITNQ"), abbr = T.f("nnsx");
         const F art = T.f("rnOl"), arena = T.f("aDub"), tunnel = T.f("XZtS"), spot = T.f("QmTT"), audio = T.f("Nzao");
         struct Star { int slot; const char *full, *shrt, *abbr; int group, art, audio; };
-        const Star stars[2] = { { 220, "Eastern All-Stars", "East", "EAS", 2, 30, 1378 }, { 221, "Western All-Stars", "West", "WES", 1, 31, 1323 } };
-        for (const Star& x : stars) {
+        /* [NHL-LC] The All-Star teams get art ids of their own (kStarArt, answered with the game's All-Star
+         * files, nhl_art_alias): on 30 / 31 they showed Seattle's / Vegas's logos once a mod gives those
+         * art ids the clubs' look. Their two jerseys are the All-Star default pair (variants 4 / 5 of the
+         * rows of team 30 / 31), under the new art id. */
+        const Star stars[2] = { { 220, "Eastern All-Stars", "East", "EAS", 2, kStarArt[0], 1378 }, { 221, "Western All-Stars", "West", "WES", 1, kStarArt[1], 1323 } };
+        Tab J;
+        const bool jerseys = J.open(db, "wgjx");
+        const F jt = J.f("gXCm"), ja = J.f("LQDG"), jv = J.f("TccF"), ji = J.f("xnYt");
+        for (int i = 0; i < 2; i++) {
+            const Star& x = stars[i];
             T.set_str(x.slot, full, x.full); T.set_str(x.slot, shrt, x.shrt); T.set_str(x.slot, abbr, x.abbr);
             T.set(x.slot, conf, x.group); T.set(x.slot, div, x.group);
             T.set(x.slot, art, x.art); T.set(x.slot, arena, 30); T.set(x.slot, tunnel, 30); T.set(x.slot, spot, 30); T.set(x.slot, audio, x.audio);
+            if (!jerseys || !jt.bits || !ja.bits || !jv.bits || !ji.bits) continue;
+            for (uint32_t r = 0; r < J.cnt(); r++) {
+                if ((int)J.get(r, jt) != x.slot || J.get(r, ji) > 1) continue;
+                const uint64_t idx = J.get(r, ji);
+                for (uint32_t s = 0; s < J.cnt(); s++)
+                    if ((int)J.get(s, jt) == 30 + i && J.get(s, jv) == 4 + idx) {
+                        memcpy(J.row(r), J.row(s), J.recb());
+                        J.set(r, jt, (uint64_t)x.slot); J.set(r, ji, idx); J.set(r, ja, (uint64_t)x.art);
+                        break;
+                    }
+            }
         }
     }
 

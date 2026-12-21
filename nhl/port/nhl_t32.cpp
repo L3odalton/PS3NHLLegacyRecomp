@@ -369,7 +369,7 @@ bool ends_with(const char* s, const char* suf)
 
 int league_override(const char* guest, char* out, size_t cap)
 {
-    if (nhl_teampacks_on && nhl_teampack_art_override(guest, out, cap)) return 1;   /* #333 pack teams' in-game art */
+    if ((nhl_teampacks_on || nhl_t32_on) && nhl_teampack_art_override(guest, out, cap)) return 1;   /* #333 pack teams' in-game art */
     if (!(nhl_t32_on || nhl_more_leagues || nhl_more_teams) || strncmp(guest, "/dev_hdd0/game/", 15) != 0) return 0;
     const bool meta = ends_with(guest, "/USRDIR/db/nhlng-meta.xml"), db = ends_with(guest, "/USRDIR/db/nhlng.db");
     if (!meta && !db) return 0;
@@ -410,6 +410,11 @@ extern "C" void nhl_t32_boot(void)
     }
     for (const auto& w : kData) t32::put_be32(vm_base + w[0], w[2]);
     ps3_fs_guest_override = league_override;
+    {   /* [NHL-LC] the converted roster's All-Star teams: their own art ids show the game's All-Star files */
+        extern const int nhl_t32_star_art[2];              /* nhl_t32_roster.cpp */
+        extern void nhl_art_alias(uint32_t art, uint32_t src);   /* nhl_roster.cpp */
+        nhl_art_alias((uint32_t)nhl_t32_star_art[0], 30); nhl_art_alias((uint32_t)nhl_t32_star_art[1], 31);
+    }
     if (const char* s = getenv("NHL_T32_SEASON")) {
         const int y = atoi(s);
         if (y >= 2021 && y <= 2026) nhl_t32_k = y - 2015;

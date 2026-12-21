@@ -173,6 +173,175 @@ HOOKS += [
     },
 ]
 
+# Period advance: after the last game of a job the client looks up one game more and finds none; the record it
+# then uses is uninitialised stack, both teams read as -16 (also -15, -24, -1 seen). The stock game asked the
+# server for that team, got nothing and went on. With 32 teams func_0028B9D0 went on to simulate it: no player
+# on either side, and the pick loop of func_001528EC never ends (seen when the all-star game was the job's last
+# game). A game whose team ids are negative is left out.
+HOOKS += [
+    {
+        "name": "ADVANCE-NO-TEAM-GAME",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_0028B9D0(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on; extern "C" void nhl_gmc_no_team_game(int home, int away);   /* [NHL-GMC32] */',
+        "edits": [
+            ("ctx->gpr[26] = vm_read16(ctx->gpr[26] + 0x4);",
+             "        if (nhl_t32_on && ((int16_t)ctx->gpr[25] < 0 || (int16_t)ctx->gpr[26] < 0)) { nhl_gmc_no_team_game((int16_t)ctx->gpr[25], (int16_t)ctx->gpr[26]); goto loc_0028BBF8; }   /* [NHL-GMC32] hand-added: no game without teams */"),
+        ],
+    },
+]
+
+# Entry draft with 32 teams: func_00E71B1C asks the server for the draft list of every team (draftlist/list),
+# teams 0..29 only; teams 30 and 31 would draft from no list. The loop runs to 32.
+HOOKS += [
+    {
+        "name": "DRAFTLIST-32",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_00E71B1C(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on;   /* [NHL-GMC32] */',
+        "edits": [
+            ("loc_00E71BA0:",
+             "        if (nhl_t32_on && (int32_t)ctx->gpr[26] >= 0x1E && (int32_t)ctx->gpr[26] < 0x20) goto loc_00E71BA0_t32;   /* [NHL-GMC32] hand-added: 32 teams */"),
+            ("if (!((int64_t)((int32_t)ctx->gpr[26]) < (int64_t)((int64_t)0x1E))) goto loc_00E71CB8;",
+             "loc_00E71BA0_t32:;   /* [NHL-GMC32] hand-added */"),
+        ],
+    },
+]
+
+# Online league with 32 teams: the player cache keeps one "loaded" byte per team at cache+0x38, 31 of them (team -1
+# and the NHL teams 0-29). The loop that loads every team's players on entering a league (func_002492B0, scan
+# func_003E652C) therefore never loaded the teams 30 and 31; their organisation rosters were then built from the
+# few cached players (farm and prospects), and the client wrote those rosters to the server. The cache gets room
+# for 33 bytes (0x58 -> 0x60), the constructor clears them and the scan covers them.
+HOOKS += [
+    {
+        "name": "PLAYERCACHE-32-ALLOC",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_003DEFA0(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on;   /* [NHL-GMC32] */',
+        "edits": [
+            ("ctx->gpr[3] = (int64_t)(int32_t)(0x58);",
+             "        if (nhl_t32_on) ctx->gpr[3] = (int64_t)(int32_t)(0x60);   /* [NHL-GMC32] hand-added: room for the loaded bytes of teams 30 and 31 */"),
+        ],
+    },
+    {
+        "name": "PLAYERCACHE-32-ALLOC2",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_003DF020(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on;   /* [NHL-GMC32] */',
+        "edits": [
+            ("ctx->gpr[3] = (int64_t)(int32_t)(0x58);",
+             "        if (nhl_t32_on) ctx->gpr[3] = (int64_t)(int32_t)(0x60);   /* [NHL-GMC32] hand-added: room for the loaded bytes of teams 30 and 31 */"),
+        ],
+    },
+    {
+        "name": "PLAYERCACHE-32-CLEAR",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_003DED34(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on;   /* [NHL-GMC32] */',
+        "edits": [
+            ("ctx->gpr[3] = (int64_t)(int32_t)(0x1F);",
+             "        if (nhl_t32_on) ctx->gpr[3] = (int64_t)(int32_t)(0x21);   /* [NHL-GMC32] hand-added: clear 33 loaded bytes */"),
+        ],
+    },
+    {
+        "name": "PLAYERCACHE-32-SCAN",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_003E652C(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on;   /* [NHL-GMC32] */',
+        "edits": [
+            ("if (((int64_t)((int32_t)ctx->gpr[6]) < (int64_t)((int64_t)0x1F))) goto loc_003E6538;",
+             "        if (nhl_t32_on && (int32_t)ctx->gpr[6] < 0x21) goto loc_003E6538;   /* [NHL-GMC32] hand-added: teams 30 and 31 */"),
+        ],
+    },
+]
+
+# Period advance with 32 teams: the progress text "<X> of <N>" (func_00F3D184, the 32-team copy runs its loop to
+# 32) still got 30 as N.
+HOOKS += [
+    {
+        "name": "ADVANCE-PROGRESS-TOTAL",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_00F3D184_t32(ppu_context* ctx) {",
+        "before_func": "",
+        "edits": [
+            ("ctx->gpr[6] = (int64_t)(int32_t)(0x1E);",
+             "        ctx->gpr[6] = (int64_t)(int32_t)(0x20);   /* [NHL-GMC32] hand-added: 32 as the total of the progress text */"),
+        ],
+    },
+]
+
+# GM Connected, team selection of a new league: the model's constructor (func_00E8EA90) builds the vector that maps
+# a position of the selection to a team id (this+0x244): 0, 2..29, 1. With 32 teams the positions 30 and 31 read
+# past its end and the selection showed the 30 old teams only. The loop runs to 31 and the vector gets the same
+# order as the list of func_00E8E1F0 (nhl_gmc_team_order, nhl_online.cpp).
+HOOKS += [
+    {
+        "name": "GMC-SELECTMAP",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_00E8EA90(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on; extern "C" void nhl_gmc_team_order(uint32_t list);   /* [NHL-GMC32] */',
+        "edits": [
+            ("loc_00E8EBB0:",
+             "        if (nhl_t32_on && (int32_t)ctx->gpr[28] < 0x1F) goto loc_00E8EB68;   /* [NHL-GMC32] hand-added: ids up to 31 */"),
+            ("loc_00E8EBFC:",
+             "        nhl_gmc_team_order(vm_read32(ctx->gpr[31] + 0x244));   /* [NHL-GMC32] hand-added: the selection order of 32 teams, nhl_online.cpp */"),
+        ],
+    },
+]
+
+# GM Connected, team selection of a new league (nhl_online.cpp): the panel (func_00EE36A4, event 7) fetches the
+# list of selectable teams into this+0x7C, but pages through as many entries as the game's own database has NHL
+# teams (this+0x88, set in func_00EE2304). The count follows the list.
+HOOKS += [
+    {
+        "name": "GMC-SELECTCOUNT",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_00EE36A4(ppu_context* ctx) {",
+        "before_func": 'extern "C" void nhl_gmc_select_count(uint32_t panel);   /* [NHL-GMC32] */',
+        "edits": [
+            ("ctx->lr = 0x00EE3744; func_004F7308(ctx); DRAIN_TRAMPOLINE(ctx);",
+             "        nhl_gmc_select_count((uint32_t)ctx->gpr[31]);   /* [NHL-GMC32] hand-added: as many entries as the list holds, nhl_online.cpp */"),
+        ],
+    },
+]
+
+# League set-up trace, team selection of a new online league: who builds and who reads the selection list.
+HOOKS += [
+    {
+        "name": "LEAGUETRACE-%d" % which,
+        "marker": "[NHL-LEAGUETRACE]",
+        "func": "void %s(ppu_context* ctx) {" % func,
+        "before_func": 'extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which);   /* [NHL-LEAGUETRACE] */',
+        "edits": [
+            ("void %s(ppu_context* ctx) {" % func,
+             "        nhl_league_setup_trace(ctx, %d);   /* [NHL-LEAGUETRACE] hand-added: diagnostics, off unless NHL_LEAGUE_SETUP_TRACE=1 */" % which),
+        ],
+    }
+    for which, func in ((50, "func_00E8DE5C"), (51, "func_00E8CDEC"), (52, "func_00E41BBC"), (53, "func_00E41CCC"),
+                        (54, "func_00E41D2C"), (55, "func_00E8D46C"), (56, "func_00EE7D80"), (57, "func_00EE262C"))
+]
+
+# GM Connected, creating a league with 32 teams (nhl_online.cpp): func_00E8E1F0 builds the id list of the
+# template's team/info request (0, 2..29, 1, then 30..59) and the team selection from its first 30 ids. With 32
+# teams the list is 64 ids long, its first 32 are the NHL teams in selection order, and the selection takes 32.
+HOOKS += [
+    {
+        "name": "GMC-TEAMSELECT",
+        "marker": "[NHL-GMC32]",
+        "func": "void func_00E8E1F0(ppu_context* ctx) {",
+        "before_func": 'extern "C" int nhl_t32_on; extern "C" void nhl_gmc_team_order(uint32_t list);   /* [NHL-GMC32] */',
+        "edits": [
+            ("{ int64_t a = (int32_t)ctx->gpr[3]; int64_t b = (int64_t)0x3B; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 28)) | (cr_val << 28); }",
+             "        if (nhl_t32_on) { int64_t a = (int32_t)ctx->gpr[3]; int64_t b = (int64_t)0x3F; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 28)) | (cr_val << 28); }   /* [NHL-GMC32] hand-added: farm ids up to 63 */"),
+            ("{ uint64_t _a = ctx->gpr[1]; uint64_t _r = _a + (uint64_t)(int64_t)(0x94); ctx->gpr[30] = _r; }",
+             "        nhl_gmc_team_order(vm_read32(ctx->gpr[1] + 0x84));   /* [NHL-GMC32] hand-added: the 32 NHL ids first, nhl_online.cpp */"),
+            ("{ uint64_t _a = ctx->gpr[23]; uint64_t _r = _a + (uint64_t)(int64_t)(4); ctx->gpr[23] = _r; }",
+             "        if (nhl_t32_on && (int32_t)ctx->gpr[27] < 0x20) goto loc_00E8E454;   /* [NHL-GMC32] hand-added: 32 teams in the selection */"),
+        ],
+    },
+]
+
 # Online league: player/<id>/update (func_00259970) serialises the whole player record into a request buffer of
 # 0x1400 bytes (func_0172D454 -> func_0172CDF4 allocates "RequestBuffer" with that size). Records near or over
 # 5 KiB (long careers, long names) are cut at 5119 bytes, the server gets broken JSON and the update is lost.
@@ -220,6 +389,40 @@ HOOKS += [
         "edits": [
             ("ctx->gpr[10] = ctx->gpr[10] | 0x2000;",
              "        ctx->gpr[10] = (int64_t)(int32_t)(0x80000);   /* [NHL-ROOKIEBUF] hand-added: reply buffer 0x32000 -> 0x80000, a draft class of the whole junior pool did not fit */"),
+        ],
+    },
+]
+
+# Online league: player/draftable/<year> (func_0024D4C4, sent by func_0172C794) reads the reply into 8000 bytes,
+# about 1600 ids. The junior pool of a larger roster (1624 draftable players, 8107 bytes) did not fit: at the
+# season change the client asked three times and then stopped without a message. 0x4000 holds the 2000 ids the
+# parser's array (func_01732808) takes; the server sends no more than that.
+HOOKS += [
+    {
+        "name": "DRAFTABLE-LIST-BUFFER",
+        "marker": "[NHL-DRAFTBUF]",
+        "func": "void func_0024D4C4(ppu_context* ctx) {",
+        "before_func": "",
+        "edits": [
+            ("ctx->gpr[10] = (int64_t)(int32_t)(0x1F40);",
+             "        ctx->gpr[10] = (int64_t)(int32_t)(0x4000);   /* [NHL-DRAFTBUF] hand-added: reply buffer 8000 -> 0x4000 bytes, 1624 draftable ids did not fit */"),
+        ],
+    },
+]
+
+# GM Connected, one player (GET player/<id>/info, func_0023BCC0): the reply buffer is 0x1400 = 5120 bytes and a
+# larger reply is dropped whole ("This EA server is currently not available"). A player's record is 5.1 KB of JSON
+# and grows with every two-digit value: a goalie drafted by team 30 in round 3 came to 5123 bytes and ended the
+# period advance of the day after the first draft; every record up to 5116 bytes had been taken.
+HOOKS += [
+    {
+        "name": "PLAYER-INFO-BUFFER",
+        "marker": "[NHL-PLAYERBUF]",
+        "func": "void func_0023BCC0(ppu_context* ctx) {",
+        "before_func": "",
+        "edits": [
+            ("ctx->gpr[10] = (int64_t)(int32_t)(0x1400);",
+             "        ctx->gpr[10] = (int64_t)(int32_t)(0x2000);   /* [NHL-PLAYERBUF] hand-added: reply buffer 5120 -> 8192 bytes, a player record of 5123 bytes did not fit */"),
         ],
     },
 ]
@@ -301,7 +504,10 @@ HOOKS += [
 
 
 def find_file(func_line):
-    for path in sorted(glob.glob(os.path.join(RECOMP, "ppu_recomp_*.cpp"))):
+    # the 32-team copies (func_X_t32) live in nhl/port/nhl_t32_funcs.cpp
+    for path in sorted(glob.glob(os.path.join(RECOMP, "ppu_recomp_*.cpp"))) + [os.path.join(RECOMP, "..", "nhl_t32_funcs.cpp")]:
+        if not os.path.exists(path):
+            continue
         with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
             text = f.read()
         if func_line in text:

@@ -385,6 +385,25 @@ extern "C" void nhl_league_setup_trace(ppu_context* ctx, int which)
         fflush(stderr);
         return;
     }
+    case 50: {  /* entry of func_00E8DE5C(this, out): the team selection list of a new online league is fetched (this+0x14 ready, +0x18 records of 0x94 bytes) */
+        static int calls = 0;
+        if (++calls > 12) return;
+        const uint32_t t = (uint32_t)ctx->gpr[3];
+        fprintf(stderr, "[league] team selection list read: this=%08X ready=%d records=%d lr=%08X\n", t, rd8(t + 0x14),
+                (int32_t)(rd32(t + 0x1C) - rd32(t + 0x18)) / 0x94, lr);
+        log_chain(ctx, 6);
+        fflush(stderr);
+        return;
+    }
+    case 51: case 52: case 53: case 54: case 55: case 56: case 57: {  /* entries of func_00E8CDEC, func_00E41BBC, func_00E41CCC, func_00E41D2C, func_00E8D46C, func_00EE7D80, func_00EE262C: candidates around the team selection */
+        static int calls[7];
+        if (++calls[which - 51] > 6) return;
+        fprintf(stderr, "[league] team selection probe %d: r3=%08X r4=%08X r5=%08X lr=%08X\n", which, (uint32_t)ctx->gpr[3],
+                (uint32_t)ctx->gpr[4], (uint32_t)ctx->gpr[5], lr);
+        log_chain(ctx, 6);
+        fflush(stderr);
+        return;
+    }
     case 31: {  /* entry of func_003C5150(this): one online draft pick; this+0x190 team draft lists, this+0x180 the fallback ranking */
         static int calls = 0;
         if (++calls > 6) return;
