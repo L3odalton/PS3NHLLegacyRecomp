@@ -107,6 +107,7 @@ bool SDLCALL watch(void* p, SDL_Event* e)
 // launcher_test --script <file>: one command per line, run in order.
 //   pad <a|b|up|down|left|right>  presses the button       wait <frames>
 //   game|update|dir <path>        as if picked             shot <file.bmp>
+//   size <w> <h>                  of the window
 //   idle <seconds>                until the work ends      quit
 struct Script {
     std::ifstream f;
@@ -148,6 +149,7 @@ struct Script {
         else if (c == "dir") app.picked(App::Pick::Target, plat::from_utf8(a));
         else if (c == "shot") shot = a;
         else if (c == "idle") until = SDL_GetTicks() + (Uint64)atoi(a.c_str()) * 1000;
+        else if (c == "size") { int w = 0, h = 0; sscanf(a.c_str(), "%d %d", &w, &h); SDL_SetWindowSize(app.window, w, h); wait = 5; }
         else if (c == "quit") app.quit = true;
     }
 } g_script;

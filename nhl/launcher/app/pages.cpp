@@ -59,6 +59,10 @@ std::string install_error(const std::string& e)
     return s + " Details are in logs\\install.log.";
 }
 
+// A page's width: what the window has, up to where a row's text and its buttons still
+// read as one line.
+float page_width(ImVec2 size, float most = 960) { return std::min(most * S, size.x - 80 * S); }
+
 // Can this user write there? Asked at the nearest folder that exists.
 bool can_write(fs::path p)
 {
@@ -390,7 +394,7 @@ float App::row(ImVec2 at, float width, const char* title, const std::vector<std:
 void App::draw_setup(ImVec2 o, ImVec2 size)
 {
     const bool loading = loader.joinable();
-    const float w = std::min(560 * S, size.x - 40 * S), pad = 28 * S, in = w - 2 * pad;
+    const float w = page_width(size), pad = 28 * S, in = w - 2 * pad;
     static float height = 0;                        // of the last frame; the text decides it
     const float x = o.x + std::round((size.x - w) / 2);
     float y = o.y + std::max(16 * S, std::round((size.y - height) / 2));
@@ -456,7 +460,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
 
 void App::draw_list(ImVec2 o, ImVec2 size)
 {
-    const float w = std::min(720 * S, size.x - 40 * S), x = o.x + std::round((size.x - w) / 2);
+    const float w = page_width(size), x = o.x + std::round((size.x - w) / 2);
     float y = o.y + 24 * S;
     const bool folders = pick == Pick::GameFolder || pick == Pick::Target;
     const char* title = pick == Pick::Iso ? "Choose your ISO" : pick == Pick::GameFolder ? "Choose your game folder"
@@ -508,7 +512,7 @@ void App::draw_list(ImVec2 o, ImVec2 size)
 void App::draw_installing(ImVec2 o, ImVec2 size)
 {
     const bool failed = !work_error.empty() && !worker.joinable();
-    const float w = std::min((failed ? 480 : 380) * S, size.x - 40 * S), pad = 28 * S, in = w - 2 * pad;
+    const float w = page_width(size, 640), pad = 28 * S, in = w - 2 * pad;
     const float body = failed ? measure(work_error, 14, Font::Regular, in).y + 20 * S : 50 * S;
     const float h = pad * 2 + 38 * S + body + 40 * S;
     const ImVec2 a(o.x + std::round((size.x - w) / 2), o.y + std::round((size.y - h) / 2));
@@ -565,7 +569,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
 void App::draw_remove(ImVec2 o, ImVec2 size)
 {
     const bool gone = page == Page::Removed;
-    const float w = std::min(480 * S, size.x - 40 * S), pad = 28 * S, in = w - 2 * pad;
+    const float w = page_width(size, 640), pad = 28 * S, in = w - 2 * pad;
     const std::string where = plat::utf8(dir);
     const std::string note = !gone ? where : keep ? "Your saves, music, mods and settings are still in " + where + "." : "";
     const float nh = note.empty() ? 12 * S : measure(note, 13, Font::Regular, in).y + 18 * S;
