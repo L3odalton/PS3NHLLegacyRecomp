@@ -1,0 +1,36 @@
+// The program's own files: where they come from, how they get into the player's folder and
+// how they leave it again.
+//
+// The download is one exe: the launcher with the package (a zip of the program files)
+// behind it, then "LCPACK01" and the package's length (8 bytes, little endian). See
+// tools/pack_launcher.py. The installed launcher carries no package.
+#pragma once
+#include <atomic>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace package {
+namespace fs = std::filesystem;
+constexpr const char* kLauncher = "Launcher.exe";
+
+struct Source {
+    fs::path exe;              // the running launcher
+    uint64_t exe_size = 0;     // without the package
+    uint64_t zip_size = 0;     // 0: the program files lie in folder instead
+    fs::path folder;
+    bool ok() const { return zip_size || !folder.empty(); }
+};
+// folder overrides the search (the test build).
+Source find(const fs::path& exe, const fs::path& folder = {});
+
+// Copies the program into dir and lists the files in dir\program_files.txt. "" or an error.
+std::string install(const Source& s, const fs::path& dir, std::atomic<double>& frac, const std::atomic<bool>& cancel);
+
+// Removes the program and the game from dir; keep leaves saves, music, mods and settings.
+// Files this app did not put there stay. "" or an error.
+std::string uninstall(const fs::path& dir, bool keep);
+
+uint64_t folder_size(const fs::path& dir);
+}  // namespace package

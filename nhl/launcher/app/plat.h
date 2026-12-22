@@ -1,0 +1,33 @@
+// Everything the launcher needs from the operating system beyond SDL and the standard
+// library. One plat_<system>.cpp implements it; no other file of the app includes a
+// system header.
+#pragma once
+#include <atomic>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace plat {
+namespace fs = std::filesystem;
+
+fs::path exe_path();
+std::vector<std::string> arguments();              // UTF-8, without the program itself
+fs::path programs_dir();                           // where programs of this user go
+std::vector<fs::path> drives();                    // the top of the file list
+struct Fonts { fs::path regular, bold; float scale; };   // scale: font size to CSS pixels
+Fonts fonts();
+
+// Downloads url into file. "" or an error; cancel stops it (error "cancelled").
+std::string download(const std::string& url, const fs::path& file, std::atomic<double>& frac,
+                     const std::atomic<bool>& cancel);
+
+// The app's entry in the system: the list of installed apps and the shortcuts.
+std::string register_app(const fs::path& dir, const std::string& version, uint64_t bytes, bool menu, bool desktop);
+void unregister_app(const fs::path& dir);          // only what points into dir
+fs::path registered_dir();                         // where the app is installed, or empty
+
+bool start(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd);
+
+std::string utf8(const fs::path& p);
+fs::path from_utf8(const std::string& s);
+}  // namespace plat
