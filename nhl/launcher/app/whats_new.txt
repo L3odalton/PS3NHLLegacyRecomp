@@ -1,3 +1,6 @@
+1924 | 22 December 2026
+- The Play page has a logo.
+
 1923 | 22 December 2026
 - Playing online no longer makes the Windows firewall ask.
 - Escape in fullscreen: the mouse pointer shows while "Quit the game?" is open.

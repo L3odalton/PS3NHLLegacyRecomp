@@ -571,6 +571,7 @@ void App::draw_play(ImVec2 o, ImVec2 size)
 {
     draw_photo(o, size);
     const Dark dark;
+    look::wordmark(o + ImVec2(40 * S, 40 * S));
     const float w = 260 * S, x = o.x + 40 * S;
     float y = o.y + size.y - 40 * S - 54 * S;
     const bool placing = to_update || (busy() && job == Job::Update), updating = placing || update_load >= 0;

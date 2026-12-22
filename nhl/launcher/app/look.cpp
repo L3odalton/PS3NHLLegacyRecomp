@@ -393,6 +393,51 @@ bool field(const char* id, ImVec2 at, ImVec2 size, std::string* v, const char* e
 }
 
 // Colour and letters as on the website (web.go: tone, initials).
+void wordmark(ImVec2 at)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    at = ImVec2(std::round(at.x), std::round(at.y));
+    const float w = 190 * S, h = std::round(62 * S), bar = std::round(70 * S), end = std::round(100 * S);
+    // The three letters are made of straight pieces only, so they are drawn and sharp at any size.
+    static const ImVec2 kPieces[][4] = {
+        { { 0, 0 }, { 19, 0 }, { 19, 62 }, { 0, 62 } }, { { 42, 0 }, { 61, 0 }, { 61, 62 }, { 42, 62 } }, { { 0, 0 }, { 19, 0 }, { 61, 62 }, { 42, 62 } },
+        { { 71, 0 }, { 90, 0 }, { 90, 62 }, { 71, 62 } }, { { 112, 0 }, { 131, 0 }, { 131, 62 }, { 112, 62 } }, { { 89, 22 }, { 113, 22 }, { 113, 38 }, { 89, 38 } },
+        { { 141, 0 }, { 160, 0 }, { 160, 62 }, { 141, 62 } }, { { 159, 46 }, { 190, 46 }, { 190, 62 }, { 159, 62 } } };
+    auto letters = [&](ImVec2 o, ImU32 col) {
+        for (const auto& p : kPieces) {
+            ImVec2 q[4];
+            for (int i = 0; i < 4; i++) q[i] = ImVec2(o.x + std::round(p[i].x * S), o.y + std::round(p[i].y * S));
+            dl->AddConvexPolyFilled(q, 4, col);
+        }
+    };
+    for (int i = 1; i <= 4; i++) {
+        const ImVec2 o = at + ImVec2(0, i * S);
+        letters(o, IM_COL32(0, 0, 0, 40));
+        dl->AddRectFilled(o + ImVec2(0, bar), o + ImVec2(w, end), IM_COL32(0, 0, 0, 40));
+    }
+    const float half = std::round(h / 2);
+    auto metal = [&](float y0, float y1, ImU32 from, ImU32 to) {
+        dl->PushClipRect(at + ImVec2(-S, y0), at + ImVec2(w + S, y1), true);
+        const int first = dl->VtxBuffer.Size;
+        letters(at, IM_COL32_WHITE);
+        ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, first, dl->VtxBuffer.Size, at + ImVec2(0, y0), at + ImVec2(0, y1), from, to);
+        dl->PopClipRect();
+    };
+    metal(0, half, IM_COL32(255, 255, 255, 255), IM_COL32(214, 219, 225, 255));
+    metal(half, h, IM_COL32(168, 175, 184, 255), IM_COL32(238, 241, 244, 255));
+    dl->AddRectFilled(at + ImVec2(0, bar), at + ImVec2(w, end), IM_COL32(200, 16, 46, 255));
+    const char* kName = "LEGACY";
+    const float gap = 4 * S;
+    float room = -gap;
+    for (const char* c = kName; *c; c++) room += measure(std::string(1, *c), 18, Font::Bold).x + gap;
+    float x = at.x + (w - room) / 2;
+    const float y = at.y + (bar + end - measure(kName, 18, Font::Bold).y) / 2;
+    for (const char* c = kName; *c; c++) {
+        for (int twice = 0; twice < 2; twice++) text(ImVec2(x + twice * S * .8f, y), std::string(1, *c), 18, IM_COL32_WHITE, Font::Bold);   // heavier than the font
+        x += measure(std::string(1, *c), 18, Font::Bold).x + gap;
+    }
+}
+
 void avatar(ImVec2 c, const std::string& name)
 {
     static constexpr ImU32 kTone[] = { rgb(0x0f6cbd), rgb(0x8764b8), rgb(0xc239b3), rgb(0x986f0b), rgb(0x038387), rgb(0xca5010) };
