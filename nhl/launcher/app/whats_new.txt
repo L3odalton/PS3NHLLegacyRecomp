@@ -1,2 +1,5 @@
+1.0.1 | 22 December 2026
+- Checking for a new season takes less time and data.
+
 1.0.0 | 22 December 2026
 - The first version.
