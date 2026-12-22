@@ -213,6 +213,18 @@ void window_edge(void* native, bool light)
     DwmExtendFrameIntoClientArea(h, &shadow);
 }
 
+bool recycle(const fs::path& p)
+{
+    std::wstring from = p.wstring();
+    from.push_back(0);              // a list, ended by an empty name
+    SHFILEOPSTRUCTW op = {};
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.c_str();
+    // Windows asks by itself where a drive has no bin.
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI;
+    return !SHFileOperationW(&op) && !op.fAnyOperationsAborted;
+}
+
 void reveal(const fs::path& file)
 {
     ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + file.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);

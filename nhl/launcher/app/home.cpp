@@ -385,7 +385,8 @@ void App::prepare()
         std::ofstream log(dir / "logs" / (run + ".launcher.log"), std::ios::binary);
         std::string note;
         // The player's songs: without them the game still runs.
-        if (std::string e = build_trax(at, &note); !e.empty()) log << "songs: " << e << "\n";
+        songs_error = build_trax(at, &note);
+        if (!songs_error.empty()) log << "songs: " << songs_error << "\n";
         if (std::string e = apply_pending_audio(at, nullptr); !e.empty()) log << "audio pack: " << e << "\n";
         note.clear();
         work_error = compose_hdd0(at, &note, s);
@@ -400,6 +401,7 @@ void App::prepare()
 
 void App::prepared()
 {
+    if (!songs_error.empty()) music_error = "The EA Trax songs could not be added to the game. Details are in the logs folder.";
     if (!work_error.empty()) { problem = "The game files could not be prepared. Details are in the logs folder."; return; }
     if (!online) { start_game(); return; }
     std::vector<std::string> a = { "-watch-stdin", "-server", server, "-bind", kBind };
@@ -528,6 +530,7 @@ void App::zone(Area a)
 // menu. Up and down never leave the menu.
 void App::navigate()
 {
+    if (area != Area::Page) stepped_back = false;
     const ImGuiContext& g = *ImGui::GetCurrentContext();
     // The B that closes the avatar's menu is not also one for the page.
     const bool open = !g.OpenPopupStack.empty(), popup = std::exchange(had_popup, open) || open;
@@ -535,6 +538,7 @@ void App::navigate()
     const bool back = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     const ImGuiDir way = g.NavMoveResultLocal.ID || std::exchange(steered, false) ? ImGuiDir_None : pressed_way();
     if (area == Area::Menu && way == ImGuiDir_Right) enter = true;
+    else if (area == Area::Page && std::exchange(stepped_back, false)) return;
     else if (area == Area::Page && way == ImGuiDir_Up) jump("theme");
     else if (area == Area::Bar && way == ImGuiDir_Down) enter = true;
     else if ((area == Area::Page && way == ImGuiDir_Left) || (area != Area::Menu && back)) jump(kItems[(int)tab].id);
@@ -543,14 +547,28 @@ void App::navigate()
 void App::columns_begin()
 {
     columns.clear();
-    at_column = at_row = -1;
+    header.clear();
+    at_column = -2;
+    at_row = -1;
+    columns_on = true;
     // In an open list (no area) the library's own up and down are right.
     ImGui::PushItemFlag(ImGuiItemFlags_NoNav, area != Area::None && pressed_way() != ImGuiDir_None);
+}
+
+void App::columns_free()
+{
+    ImGui::PopItemFlag();
+    columns_on = false;
 }
 
 void App::place(const char* id, int column)
 {
     focus_on(id);
+    if (column < 0) {
+        if (ImGui::IsItemFocused()) { at_column = -1; at_row = (int)header.size(); }
+        header.push_back(id);
+        return;
+    }
     if ((int)columns.size() <= column) columns.resize(column + 1);
     if (ImGui::IsItemFocused()) { at_column = column; at_row = (int)columns[column].size(); }
     columns[column].push_back(id);
@@ -558,9 +576,19 @@ void App::place(const char* id, int column)
 
 void App::columns_end()
 {
+    if (!std::exchange(columns_on, false)) return;
     ImGui::PopItemFlag();
     const ImGuiDir way = pressed_way();
-    if (at_column < 0 || way == ImGuiDir_None || area != Area::Page) return;
+    if (at_column < -1 || way == ImGuiDir_None || area != Area::Page) return;
+    if (at_column < 0) {
+        const int n = at_row + (way == ImGuiDir_Right) - (way == ImGuiDir_Left);
+        if (way == ImGuiDir_Up || n < 0) return;
+        steered = true;
+        if (way == ImGuiDir_Down) { if (!columns.empty()) jump(columns.back()[0]); }
+        else if (n < (int)header.size()) jump(header[n]);
+        return;
+    }
+    if (way == ImGuiDir_Up && !at_row && !header.empty()) { steered = true; jump(header[0]); return; }
     const int c = at_column + (way == ImGuiDir_Right) - (way == ImGuiDir_Left), r = at_row + (way == ImGuiDir_Down) - (way == ImGuiDir_Up);
     if (c < 0 || r < 0) return;     // the page's edge: navigate() goes on
     steered = true;
@@ -641,6 +669,8 @@ void App::draw_play(ImVec2 o, ImVec2 size)
 void App::draw_home(ImVec2 o, ImVec2 size)
 {
     const float side = 190 * S;
+    reading = false;
+    frame_start = SDL_GetTicks();
     ImGuiContext& g = *ImGui::GetCurrentContext();
     // LB and RB turn the menu's pages.
     if (const int d = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) - ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false); d && g.OpenPopupStack.empty()) {
@@ -659,6 +689,8 @@ void App::draw_home(ImVec2 o, ImVec2 size)
         if (i.offline && online) { if (tab == i.tab) tab = Tab::Play; continue; }
         if (menu_item(i.id, ImVec2(o.x, y), ImVec2(side, 40 * S), i.icon, i.label, tab == i.tab)) {
             tab = i.tab;
+            view = View::Main;
+            music_error.clear();
             focus.clear();
             if (!ImGui::IsMouseReleased(0)) enter = true;   // A and Enter go into the page
         }
@@ -671,7 +703,9 @@ void App::draw_home(ImVec2 o, ImVec2 size)
         y += 40 * S;
     }
     const ImVec2 at = o + ImVec2(side, 0), in(size.x - side, size.y);
+    if (tab != Tab::Music) { view = View::Main; music_read = -1; }
     zone(Area::Page);
+    if (tab == Tab::Music) { draw_music(at, in); zone(Area::None); return; }
     if (tab == Tab::Play) { draw_play(at, in); zone(Area::None); return; }
     if (tab == Tab::Graphics) { draw_graphics(at, in); zone(Area::None); return; }
     if (std::exchange(enter, false)) jump("old");
@@ -730,25 +764,32 @@ void App::draw_news(ImVec2 o, ImVec2 size)
 float App::draw_keys(ImVec2 at, float width)
 {
     static const char* const kCode[] = { "ABCDEFGH", "JKMNPQRS", "TUVWXYZ2", "3456789", nullptr };
+    static const char* const kName[] = { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm&'", nullptr };
     static const char* const kAddress[] = { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm.:", nullptr };
-    const bool code = step == Step::Code;
+    const bool title = page == Page::Home, code = !title && step == Step::Code;     // title: a playlist's name
     const int cols = code ? 8 : 10;
     const float gap = 6 * S, k = (width - gap * (cols - 1)) / cols, h = 36 * S;
     float y = at.y;
     int n = 0;
     bool wipe = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft);
-    for (const char* const* r = code ? kCode : kAddress; *r; r++, y += h + gap) {
+    for (const char* const* r = code ? kCode : title ? kName : kAddress; *r; r++, y += h + gap) {
         int col = 0;
         auto left = [&](int i) { return at.x + std::round(i * (k + gap)); };
         for (const char* c = *r; *c; c++, col++) {
             const float x = left(col), kw = left(col + 1) - gap - x;
             const std::string id = "k" + std::to_string(n++);
-            if (button(id.c_str(), ImVec2(x, y), ImVec2(kw, h), std::string(1, *c), Kind::Quiet)) typed = code ? pairs(typed + *c) : typed + *c;
+            if (button(id.c_str(), ImVec2(x, y), ImVec2(kw, h), std::string(1, *c), Kind::Quiet)) typed = code ? pairs(typed + *c) : typed + (title && (typed.empty() || typed.back() == ' ') ? (char)std::toupper(*c) : *c);
             focus_on(id.c_str());
         }
         if (!r[1] && button("wipe", ImVec2(left(col), y), ImVec2(at.x + width - left(col), h), "<", Kind::Quiet)) wipe = true;
     }
-    if (wipe && !typed.empty()) { typed.pop_back(); if (code) typed = pairs(typed); }
+    if (title) {
+        if (button("space", ImVec2(at.x, y), ImVec2(width, h), "Space", Kind::Quiet) && !typed.empty()) typed += ' ';
+        y += h + gap;
+    }
+    if (wipe && !typed.empty()) {
+        while (typed.size() > 1 && ((unsigned char)typed.back() & 0xC0) == 0x80) typed.pop_back();      // the rest of a letter
+        typed.pop_back(); if (code) typed = pairs(typed); }
     if (code && letters(typed) == 10) { keys = false; focus = "ok"; }
     return y - at.y + 10 * S;
 }
@@ -833,7 +874,10 @@ float App::draw_account(ImVec2 right)
     if (!name.empty()) {
         const ImVec2 at = right - ImVec2(34 * S, 17 * S);
         ImGui::SetCursorScreenPos(at);
-        if (ImGui::InvisibleButton("me", ImVec2(34 * S, 34 * S), ImGuiButtonFlags_EnableNav)) ImGui::OpenPopup("account");
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_WHITE);
+        const bool hit = ImGui::InvisibleButton("me", ImVec2(34 * S, 34 * S), ImGuiButtonFlags_EnableNav);
+        ImGui::PopStyleColor();
+        if (hit) ImGui::OpenPopup("account");
         avatar(at + ImVec2(17 * S, 17 * S), name);
         ImGui::SetNextWindowPos(ImVec2(right.x - 200 * S, right.y + 28 * S));
         ImGui::PushStyleColor(ImGuiCol_PopupBg, C.panel);

@@ -1,3 +1,7 @@
+1926 | 22 December 2026
+- Music has its own page in the new launcher: add songs and playlists there, or drop them on the window.
+- Renaming a playlist keeps what you chose in Custom Audio.
+
 1925 | 22 December 2026
 - The first match stops less often: most shaders now come with the game.
 

@@ -321,7 +321,7 @@ std::string export_audio_pack(const std::wstring& install_dir, const std::vector
     info += line;
     if (!table.empty()) { snprintf(line, sizeof line, "Custom Audio: %d slots assigned\r\n", assigned_slots(table.data())); info += line; }
     else info += "Custom Audio: not included (" + table_note + ")\r\n";
-    info += "\r\nDrop this file on NHLLauncher to install it.\r\n\r\nFiles:\r\n";
+    info += "\r\nTo install it: launcher, Music, Import.\r\n\r\nFiles:\r\n";
     for (const auto& f : files) info += "  " + f.first.substr(6) + "\r\n";
 
     FILE* fp = _wfopen(path.c_str(), L"wb");
@@ -391,7 +391,7 @@ bool is_audio_pack(const std::wstring& path)
     return yes;
 }
 
-std::string import_audio_pack(const std::wstring& install_dir, const std::wstring& pack, std::string* summary)
+std::string import_audio_pack(const std::wstring& install_dir, const std::wstring& pack, std::string* summary, bool with_table)
 {
     const fs::path inst(install_dir), music = inst / "music";
     FILE* f = _wfopen(pack.c_str(), L"rb");
@@ -413,6 +413,7 @@ std::string import_audio_pack(const std::wstring& install_dir, const std::wstrin
         std::string name = st.m_filename;
         std::replace(name.begin(), name.end(), '\\', '/');
         if (name == "customaudio.bin") {
+            if (!with_table) continue;
             if (st.m_uncomp_size != kAudioSize) { err = "the pack's Custom Audio table has the wrong size"; break; }
             table.resize(kAudioSize);
             if (!mz_zip_reader_extract_to_mem(&z, i, table.data(), table.size(), 0)) err = "cannot read customaudio.bin";
@@ -458,6 +459,55 @@ std::string import_audio_pack(const std::wstring& install_dir, const std::wstrin
     }
     if (summary) *summary = "Audio pack installed: " + what + ".";
     return "";
+}
+
+bool audio_pack_has_choices(const std::wstring& pack)
+{
+    FILE* f = _wfopen(pack.c_str(), L"rb");
+    if (!f) return false;
+    _fseeki64(f, 0, SEEK_END);
+    const uint64_t size = (uint64_t)_ftelli64(f);
+    _fseeki64(f, 0, SEEK_SET);
+    mz_zip_archive z = {};
+    bool yes = false;
+    if (mz_zip_reader_init_cfile(&z, f, size, 0)) {
+        yes = mz_zip_reader_locate_file(&z, "customaudio.bin", nullptr, 0) >= 0;
+        mz_zip_reader_end(&z);
+    }
+    fclose(f);
+    return yes;
+}
+
+std::string rename_playlist(const std::wstring& install_dir, const std::wstring& from, const std::wstring& to)
+{
+    const fs::path inst(install_dir), music = inst / "music";
+    std::vector<std::pair<uint64_t, uint64_t>> ids = { { content_hash(L"<list>\\" + from), content_hash(L"<list>\\" + to) } };
+    std::error_code ec;
+    for (fs::directory_iterator it(music / from, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::wstring n = it->path().filename().wstring();
+        ids.push_back({ content_hash(from + L"\\" + n), content_hash(to + L"\\" + n) });
+    }
+    auto change = [&](std::vector<uint8_t>& t) {
+        bool any = false;
+        for (const auto& [off, h] : table_slots(t.data()))
+            for (const auto& [was, now] : ids)
+                if (h == was) {
+                    for (int k = 0; k < 8; k++) t[off + 4 + k] = (uint8_t)(now >> (56 - 8 * k));
+                    any = true;
+                    break;
+                }
+        return any;
+    };
+    ec.clear();
+    fs::rename(music / from, music / to, ec);
+    if (ec) return "cannot rename the folder: " + ec.message();
+    std::string err, note;
+    std::vector<uint8_t> t;
+    if (read_table(inst, &t, &note) && change(t)) err = write_table(inst, profile_path(inst), t.data());
+    std::vector<uint8_t> wait = read_all(pending_path(inst));
+    if (err.empty() && wait.size() == kAudioSize && change(wait) && !write_all(pending_path(inst), wait.data(), wait.size())) err = "cannot write the waiting choices";
+    if (!err.empty()) fs::rename(music / to, music / from, ec);
+    return err;
 }
 
 std::string apply_pending_audio(const std::wstring& install_dir, std::string* summary)

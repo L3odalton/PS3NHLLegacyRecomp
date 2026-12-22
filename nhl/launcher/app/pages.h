@@ -1,6 +1,6 @@
 // The launcher's pages: setting the game up, the installation and the removal (pages.cpp),
 // the start page, the sign-in and the way into the game (home.cpp), the graphics
-// (graphics.cpp). Music, mods, patches, settings and help are still in the old launcher.
+// (graphics.cpp) and the music (music.cpp). Mods, patches, settings and help are still in the old launcher.
 #pragma once
 #include <atomic>
 #include <functional>
@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "../audio_pack.h"
 #include "../installer.h"
 #include "child.h"
 #include "imgui.h"
@@ -25,7 +26,7 @@ struct App {
     using path = std::filesystem::path;
     enum class Page { Setup, Browse, Installing, Home, SignIn, News, Remove, Removed };
     enum class Tab { Play, Graphics, Music, Mods, Patches, Settings, Help };
-    enum class Pick { Iso, GameFolder, Update, Target };
+    enum class Pick { Iso, GameFolder, Update, Target, Songs, Pack };
 
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
@@ -49,17 +50,21 @@ struct App {
     enum class Area { None, Menu, Page, Bar };
     void focus_on(const char* id);  // after an item: takes the selection if it is to get it
     // A page of boxes in columns: up and down stay in their column, left and right change it.
-    // Between begin and end place() is called after every item, in the order it is seen.
+    // Between begin and end place() is called after every item, in the order it is seen; column
+    // -1 is the line above the columns. columns_free: this page has no columns after all.
     void columns_begin();
     void place(const char* id, int column);
     void columns_end();
+    void columns_free();
     void zone(Area a);              // what is drawn from here on belongs to a; None ends it
     void navigate();                // after everything is drawn
-    void drop(const path& p);       // a file or folder dropped on the window
+    ImVec2 drag{ -1, -1 };          // where files are held over the window
+    void dropped(const std::vector<path>& what);
     void picked(Pick what, const path& p);
+    void picked(Pick what, const std::vector<path>& all);
     void save_theme();
     bool busy() const { return worker.joinable(); }
-    bool waiting() const { return busy() || account.on() || season.on() || newer.on() || connecting; }
+    bool waiting() const { return busy() || reading || account.on() || season.on() || newer.on() || connecting; }
 
 private:
     struct Choice { path src; std::string found, error; };
@@ -74,7 +79,7 @@ private:
     std::string dir_error, dir_note;
     bool menu = true, desktop = false;
     // the work in the background
-    enum class Job { Install, Remove, Prepare, Report, Update };
+    enum class Job { Install, Remove, Prepare, Report, Update, Songs, Import, Export };
     Job job = Job::Install;
     std::thread worker;
     InstallProgress progress;
@@ -88,6 +93,7 @@ private:
     path at;                        // empty: the drives
     std::vector<Entry> entries;
     std::string list_error;
+    std::vector<path> ticked;       // songs, in every folder that was looked at
     std::string focus;              // the item that gets the focus next
 
     // the start page and the sign-in
@@ -116,8 +122,11 @@ private:
     struct Release { std::string version, date; std::vector<std::string> items; };
     std::vector<Release> news;      // since the version that is installed
     Area area = Area::None;         // where the selection was when this frame began
-    std::vector<std::vector<const char*>> columns;  // the ids; of this frame
-    int at_column = -1, at_row = -1;
+    std::vector<std::vector<std::string>> columns;  // the ids; of this frame
+    std::vector<std::string> header;                // the line above them
+    int at_column = -2, at_row = -1;                // -1: in the header, -2: elsewhere
+    bool columns_on = false;
+    bool stepped_back = false;      // B has been dealt with in this frame
     bool steered = false;           // columns_end has dealt with this frame's direction
     bool zoned = false, had_popup = false;
     int year = 0;                   // the season on this computer, 0: none
@@ -134,8 +143,46 @@ private:
     void set_video(const std::vector<std::pair<const char*, const char*>>& values);
     void draw_graphics(ImVec2 at, ImVec2 size);
 
+    // the page Music
+    enum class View { Main, List, Name, Delete, Export, Import };
+    struct Song { path file; std::string key; };    // key: of its details
+    struct Playlist { path folder; std::string name; int songs = 0; };
+    View view = View::Main;
+    std::vector<Song> trax, songs;                  // songs: of the playlist that is open
+    std::vector<Playlist> lists;
+    Playlist list;                                  // the open one
+    std::string at_list = "new";                    // the row it was opened from
+    std::map<std::string, std::pair<std::string, std::string>> details;     // title, artist
+    bool reading = false;                           // some are still to be read
+    uint64_t frame_start = 0;
+    double music_read = -1;                         // when the folders were last read
+    int volume = 2;
+    std::string music_error, songs_error;           // songs_error: of the work before a game
+    bool naming_new = false;
+    path add_to, pack;
+    AudioPackScan scan;
+    std::vector<char> chosen;
+    bool with_choices = true;
+    std::vector<std::pair<ImVec4, path>> drop_rows;
+    path trax_dir() const;
+    void read_music();
+    void read_songs(const path& folder, bool trax, std::vector<Song>& out);
+    void show(View v, const std::string& first = {});
+    void leave_view();
+    bool music_locked() const;
+    void add_songs(const std::vector<std::pair<path, std::vector<path>>>& what);    // folder, files
+    void remove_song(const path& p);
+    void name_list();
+    void pick_pack(const path& p);
+    void import_pack(bool choices);
+    void export_pack();
+    void music_done();
+    path drop_target(ImVec2 p) const;
+    void drop(const path& p);       // during the setup
+    void draw_music(ImVec2 at, ImVec2 size);
+
     void enter_home();
-    void jump(const char* id) { focus = id; jumping = true; }
+    void jump(const std::string& id) { focus = id; jumping = true; }
     void save(const char* section, const char* key, const std::string& value);
     bool helper(Child& c, const std::vector<std::string>& args, const char* log);
     void ask(const std::string& cmd, const std::vector<std::string>& more = {});
@@ -167,7 +214,7 @@ private:
     float draw_keys(ImVec2 at, float width);
 
     void choose(Pick what);
-    void open_list(const path& p, const path& from = {});
+    void open_list(path p, path from = {});     // copies: it changes at
     void close_list();
     void set_dir(const path& p);
     void check_dir();

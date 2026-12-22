@@ -359,7 +359,7 @@ bool menu_item(const char* id, ImVec2 at, ImVec2 size, Icon i, const std::string
     return hit;
 }
 
-bool field(const char* id, ImVec2 at, ImVec2 size, std::string* v, const char* example, bool controller, bool capitals)
+bool field(const char* id, ImVec2 at, ImVec2 size, std::string* v, const char* example, bool controller, bool capitals, bool blanks)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(at, at + size, C.bg, 4 * S);
@@ -379,7 +379,7 @@ bool field(const char* id, ImVec2 at, ImVec2 size, std::string* v, const char* e
         ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
         ImGui::SetNextItemWidth(size.x);
         ImGui::PushID(id);
-        hit = ImGui::InputTextWithHint("##v", example, b, sizeof b, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsNoBlank |
+        hit = ImGui::InputTextWithHint("##v", example, b, sizeof b, ImGuiInputTextFlags_EnterReturnsTrue | (blanks ? 0 : ImGuiInputTextFlags_CharsNoBlank) |
                                        (capitals ? ImGuiInputTextFlags_CharsUppercase : 0));
         ImGui::PopID();
         on = ImGui::IsItemActive();
@@ -452,7 +452,9 @@ void avatar(ImVec2 c, const std::string& name)
 bool title_button(const char* id, ImVec2 at, ImVec2 size, Icon i, bool nav)
 {
     ImGui::SetCursorScreenPos(at);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_WHITE);     // the bar is dark in both themes
     const bool hit = ImGui::InvisibleButton(id, size, nav ? ImGuiButtonFlags_EnableNav : 0);
+    ImGui::PopStyleColor();
     ImU32 col = kWhite;
     if (ImGui::IsItemHovered()) {
         ImDrawList* dl = ImGui::GetWindowDrawList();

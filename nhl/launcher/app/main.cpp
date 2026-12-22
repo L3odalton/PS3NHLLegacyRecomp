@@ -16,7 +16,7 @@
 
 namespace {
 constexpr float kBar = 48, kWinButton = 46;
-struct Answer { App::Pick what; std::filesystem::path p; };
+struct Answer { App::Pick what; std::vector<std::filesystem::path> files; };
 std::mutex g_answers_lock;
 std::deque<Answer> g_answers;       // from the system's dialogs, which answer on their own thread
 float g_buttons = 0;                // where the bar's buttons start: left of it the bar moves the window
@@ -130,6 +130,7 @@ bool SDLCALL watch(void* p, SDL_Event* e)
 //   game|update|dir <path>        as if picked             shot <file.bmp>
 //   size <w> <h>                  of the window             click <x> <y>, in CSS pixels
 //   key <name>                    of the keyboard, SDL's name
+//   songs|pack <path>             as if picked             drag <x> <y>, drop <x> <y> <path>
 //   type <text>                   played                    until the game has started and ended
 //   idle <seconds>                until the work ends      quit
 struct Script {
@@ -165,7 +166,7 @@ struct Script {
         const std::string c = l.substr(0, sp), a = sp == std::string::npos ? "" : l.substr(sp + 1);
         if (c == "pad") {
             if (!pad) { wait = 10; attach(); again = l; return; }
-            down = SDL_GetGamepadButtonFromString(a == "lb" ? "leftshoulder" : a == "rb" ? "rightshoulder" : a == "a" || a == "b" ? a.c_str() : ("dp" + a).c_str());
+            down = SDL_GetGamepadButtonFromString(a == "lb" ? "leftshoulder" : a == "rb" ? "rightshoulder" : a == "a" || a == "b" || a == "x" ? a.c_str() : ("dp" + a).c_str());
             SDL_SetJoystickVirtualButton(pad, down, true);
             wait = 2;
         } else if (c == "key") {
@@ -183,6 +184,14 @@ struct Script {
         else if (c == "game") app.picked(std::filesystem::is_directory(plat::from_utf8(a)) ? App::Pick::GameFolder : App::Pick::Iso, plat::from_utf8(a));
         else if (c == "update") app.picked(App::Pick::Update, plat::from_utf8(a));
         else if (c == "dir") app.picked(App::Pick::Target, plat::from_utf8(a));
+        else if (c == "songs" || c == "pack") app.picked(c == "pack" ? App::Pick::Pack : App::Pick::Songs, std::vector<std::filesystem::path>{ plat::from_utf8(a) });
+        else if (c == "drag" || c == "drop") {
+            float x = 0, y = 0;
+            int n = 0;
+            sscanf(a.c_str(), "%f %f %n", &x, &y, &n);
+            app.drag = ImVec2(x * look::S, y * look::S);
+            if (c == "drop") app.dropped({ plat::from_utf8(a.substr(n)) });
+        }
         else if (c == "shot") shot = a;
         else if (c == "played") played = true;
         else if (c == "idle") until = SDL_GetTicks() + (Uint64)atoi(a.c_str()) * 1000;
@@ -215,12 +224,15 @@ struct Script {
 
 void system_dialog(SDL_Window* w, App::Pick what, const std::filesystem::path& from)
 {
-    static const SDL_DialogFileFilter iso[] = { { "PS3 ISO", "iso" }, { "All files", "*" } }, pkg[] = { { "PS3 update", "pkg" }, { "All files", "*" } };
+    static const SDL_DialogFileFilter iso[] = { { "PS3 ISO", "iso" }, { "All files", "*" } }, pkg[] = { { "PS3 update", "pkg" }, { "All files", "*" } },
+                                      songs[] = { { "Songs", "mp3;m4a;aac;mp4;wav;wma;flac" } }, pack[] = { { "Exported music", "nhlaudio;zip" } };
     static std::string start;       // the dialog reads it after this call has returned
     start = plat::utf8(from);
     auto answer = [](void* what, const char* const* files, int) {
         if (!files || !*files) return;
-        { std::lock_guard<std::mutex> l(g_answers_lock); g_answers.push_back({ (App::Pick)(intptr_t)what, plat::from_utf8(*files) }); }
+        Answer a = { (App::Pick)(intptr_t)what, {} };
+        for (; *files; files++) a.files.push_back(plat::from_utf8(*files));
+        { std::lock_guard<std::mutex> l(g_answers_lock); g_answers.push_back(std::move(a)); }
         SDL_Event e = {};
         e.type = SDL_EVENT_USER;    // wakes the loop
         SDL_PushEvent(&e);
@@ -229,6 +241,8 @@ void system_dialog(SDL_Window* w, App::Pick what, const std::filesystem::path& f
     const char* at = start.empty() ? nullptr : start.c_str();
     if (what == App::Pick::Iso) SDL_ShowOpenFileDialog(answer, tag, w, iso, 2, at, false);
     else if (what == App::Pick::Update) SDL_ShowOpenFileDialog(answer, tag, w, pkg, 2, at, false);
+    else if (what == App::Pick::Songs) SDL_ShowOpenFileDialog(answer, tag, w, songs, 1, at, true);
+    else if (what == App::Pick::Pack) SDL_ShowOpenFileDialog(answer, tag, w, pack, 1, at, false);
     else SDL_ShowOpenFolderDialog(answer, tag, w, at, false);
 }
 
@@ -298,6 +312,7 @@ int main(int, char**)
         edge(s.win);
         SDL_ShowWindow(s.win);
         bool away = false;
+        std::vector<std::filesystem::path> dropped;
         int awake = 10;             // frames to draw before the loop may sleep again
         while (!app.quit) {
             SDL_Event e;
@@ -308,7 +323,9 @@ int main(int, char**)
                 switch (e.type) {
                 case SDL_EVENT_QUIT:
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED: app.quit = true; break;
-                case SDL_EVENT_DROP_FILE: app.drop(plat::from_utf8(e.drop.data)); break;
+                case SDL_EVENT_DROP_POSITION: app.drag = ImVec2(e.drop.x, e.drop.y); break;
+                case SDL_EVENT_DROP_FILE: dropped.push_back(plat::from_utf8(e.drop.data)); break;
+                case SDL_EVENT_DROP_COMPLETE: app.dropped(dropped); dropped.clear(); break;
                 case SDL_EVENT_GAMEPAD_BUTTON_DOWN: app.pad_pressed(); break;
                 case SDL_EVENT_GAMEPAD_AXIS_MOTION: if (abs(e.gaxis.value) > 16000) app.pad_pressed(); break;
                 case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -324,7 +341,7 @@ int main(int, char**)
             for (;;) {
                 Answer a;
                 { std::lock_guard<std::mutex> l(g_answers_lock); if (g_answers.empty()) break; a = g_answers.front(); g_answers.pop_front(); }
-                app.picked(a.what, a.p);
+                app.picked(a.what, a.files);
             }
             app.poll();
             if (plat::knocked()) {

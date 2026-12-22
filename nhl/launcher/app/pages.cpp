@@ -1,11 +1,14 @@
 #include "pages.h"
 
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 
 #include "../ini.h"
 #include "../pkg.h"
+#include "../trax.h"
 #include "imgui_internal.h"
 #include "look.h"
 #include "plat.h"
@@ -168,6 +171,7 @@ void App::picked(Pick what, const path& p)
         if (update.error.empty()) { update.src = p; update.found = "Version 1.01"; }
         break;
     case Pick::Target: set_dir(p); break;
+    default: break;
     }
 }
 
@@ -179,6 +183,14 @@ void App::drop(const path& p)
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
     if (ext == ".pkg") { if (!loader.joinable()) picked(Pick::Update, p); }
     else picked(fs::is_directory(p, ec) ? Pick::GameFolder : Pick::Iso, p);
+}
+
+void App::picked(Pick what, const std::vector<path>& all)
+{
+    if (all.empty()) return;
+    if (what == Pick::Songs) add_songs({ { add_to, all } });
+    else if (what == Pick::Pack) pick_pack(all[0]);
+    else picked(what, all[0]);
 }
 
 void App::load_update()
@@ -237,7 +249,10 @@ void App::check_dir()
 
 void App::choose(Pick what)
 {
-    const path from = what == Pick::Target ? dir.parent_path() : path();
+    const char* own = what == Pick::Songs ? SDL_GetUserFolder(SDL_FOLDER_MUSIC) : what == Pick::Pack ? SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS) : nullptr;
+    path from = what == Pick::Target ? dir.parent_path() : own ? plat::from_utf8(own) : path();
+    if (!from.has_filename()) from = from.parent_path();       // "...\\Music\\", as SDL gives it
+    ticked.clear();
     if (!pad_used) { system_dialog(window, what, from); return; }
     pick = what;
     page = Page::Browse;
@@ -245,7 +260,7 @@ void App::choose(Pick what)
     open_list(fs::is_directory(from, ec) ? from : path());
 }
 
-void App::open_list(const path& p, const path& from)
+void App::open_list(path p, path from)
 {
     at = p;
     entries.clear();
@@ -253,7 +268,10 @@ void App::open_list(const path& p, const path& from)
     if (p.empty()) {
         for (const path& d : plat::drives()) entries.push_back({ d, plat::utf8(d), true });
     } else {
-        const char* want = pick == Pick::Iso ? ".iso" : pick == Pick::Update ? ".pkg" : nullptr;
+        auto wanted = [&](const path& f, const std::string& ext) {
+            if (pick == Pick::Songs) return is_song_file(f.wstring(), add_to == trax_dir());
+            return pick == Pick::Iso ? ext == ".iso" : pick == Pick::Update ? ext == ".pkg" : pick == Pick::Pack && (ext == ".nhlaudio" || ext == ".zip");
+        };
         std::error_code ec;
         fs::directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), end;
         if (ec) list_error = "This folder cannot be opened.";
@@ -263,7 +281,7 @@ void App::open_list(const path& p, const path& from)
             const bool folder = it->is_directory(e2);
             std::string ext = plat::utf8(it->path().extension());
             std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-            if (name[0] == '.' || name[0] == '$' || (!folder && (!want || ext != want))) continue;
+            if (name[0] == '.' || name[0] == '$' || (!folder && !wanted(it->path(), ext))) continue;
             entries.push_back({ it->path(), name, folder });
         }
         std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
@@ -279,6 +297,7 @@ void App::open_list(const path& p, const path& from)
 
 void App::close_list()
 {
+    if (pick == Pick::Songs || pick == Pick::Pack) { go(Page::Home, pick == Pick::Songs ? "add" : "import"); return; }
     go(Page::Setup, pick == Pick::Iso ? "iso" : pick == Pick::GameFolder ? "folder" : pick == Pick::Update ? "pkg" : "dir");
 }
 
@@ -357,6 +376,7 @@ void App::poll()
     if (job == Job::Remove) { if (work_error.empty()) go(Page::Removed, "close"); return; }
     if (job == Job::Prepare) { prepared(); return; }
     if (job == Job::Update) { update_over(); return; }
+    if (job == Job::Songs || job == Job::Import || job == Job::Export) { music_done(); return; }
     if (job == Job::Report) {
         crashed = false;
         problem = work_error.empty() ? "" : "The bug report could not be created.";
@@ -472,17 +492,27 @@ void App::draw_list(ImVec2 o, ImVec2 size)
 {
     const float w = page_width(size), x = o.x + std::round((size.x - w) / 2);
     float y = o.y + 24 * S;
-    const bool folders = pick == Pick::GameFolder || pick == Pick::Target;
+    const bool folders = pick == Pick::GameFolder || pick == Pick::Target, many = pick == Pick::Songs;
     const char* title = pick == Pick::Iso ? "Choose your ISO" : pick == Pick::GameFolder ? "Choose your game folder"
-                      : pick == Pick::Update ? "Choose the update" : "Install to";
+                      : pick == Pick::Update ? "Choose the update" : many ? "Add songs" : pick == Pick::Pack ? "Import" : "Install to";
+    const std::string add = "Add " + std::to_string(ticked.size()) + (ticked.size() == 1 ? " song" : " songs");
     text(ImVec2(x, y), title, 20, C.text, Font::Bold);
-    const float bw = button_width("Cancel"), uw = button_width("Use this folder");
+    const float bw = button_width("Cancel"), uw = button_width(many ? add : "Use this folder");
     bool leave = button("back", ImVec2(x + w - bw, y - 2 * S), ImVec2(bw, 34 * S), "Cancel", Kind::Quiet);
     focus_on("back");
     path use;
     if (folders && !at.empty()) {
         if (button("use", ImVec2(x + w - bw - uw - 10 * S, y - 2 * S), ImVec2(uw, 34 * S), "Use this folder", Kind::Primary)) use = at;
         focus_on("use");
+    }
+    if (many && !ticked.empty()) {
+        // X when it is let go: until then the library keeps the selection to itself.
+        const bool done = button("use", ImVec2(x + w - bw - uw - 10 * S, y - 2 * S), ImVec2(uw, 34 * S), add, Kind::Primary) || ImGui::IsKeyReleased(ImGuiKey_GamepadFaceLeft);
+        focus_on("use");
+        // From anywhere in the list, however long it is.
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        if (g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Right && g.NavWindow != ImGui::GetCurrentWindow()) jump("use");
+        if (done) { const std::vector<path> all = ticked; close_list(); picked(Pick::Songs, all); return; }
     }
     y += 30 * S;
     text(ImVec2(x, y), shorten(at.empty() ? "This PC" : plat::utf8(at), 13, w - bw - uw - 30 * S), 13, C.dim);
@@ -503,10 +533,16 @@ void App::draw_list(ImVec2 o, ImVec2 size)
         focus_on(id.c_str());
         icon(at.empty() ? Icon::Drive : e.folder ? Icon::Folder : Icon::File, a + ImVec2(20 * S, rh / 2), e.folder ? C.dim : C.accent);
         text(a + ImVec2(42 * S, (rh - measure(e.name, 14).y) / 2), shorten(e.name, 14, w - 60 * S), 14, C.text);
-        if (hit) (e.folder ? into : use) = e.p;
+        const auto mark = std::find(ticked.begin(), ticked.end(), e.p);
+        if (mark != ticked.end()) tick(a + ImVec2(w - 34 * S, (rh - 14 * S) / 2), 14 * S, C.accent);
+        if (!hit) continue;
+        if (e.folder) into = e.p;
+        else if (!many) use = e.p;
+        else if (mark != ticked.end()) ticked.erase(mark);
+        else ticked.push_back(e.p);
     }
     if (entries.empty())
-        text(base + ImVec2(6 * S, 8 * S), !list_error.empty() ? list_error : pick == Pick::Iso ? "No ISO here" : pick == Pick::Update ? "No update file here" : "No folders here", 14, C.dim);
+        text(base + ImVec2(6 * S, 8 * S), !list_error.empty() ? list_error : pick == Pick::Iso ? "No ISO here" : pick == Pick::Update ? "No update file here" : many ? "No songs here" : pick == Pick::Pack ? "No music file here" : "No folders here", 14, C.dim);
     ImGui::Dummy(ImVec2(1, 4 * S));
     ImGui::EndChild();
 
@@ -515,7 +551,7 @@ void App::draw_list(ImVec2 o, ImVec2 size)
         else { const path up = at.parent_path(); open_list(up == at ? path() : up, at); return; }
     }
     if (!into.empty()) open_list(into);
-    else if (!use.empty()) { close_list(); picked(pick, use); if (!game.src.empty() && pick == Pick::GameFolder) focus = "iso"; }
+    else if (!use.empty()) { close_list(); picked(pick, std::vector<path>{ use }); if (!game.src.empty() && pick == Pick::GameFolder) focus = "iso"; }
     else if (leave) close_list();
 }
 
@@ -624,8 +660,9 @@ void App::draw(ImVec2 o, ImVec2 size)
     ImVec2 r(o.x + size.x - 16 * S, f.y + bar / 2);
     const bool list = !g.OpenPopupStack.empty();
     if (list || now == Page::Browse || now == Page::SignIn || now == Page::News) r.x -= hint(r, "B", "Back") + 18 * S;
-    else if (now == Page::Home && (area == Area::Page || area == Area::Bar)) r.x -= hint(r, "B", "Menu") + 18 * S;
-    if (now == Page::SignIn && keys) r.x -= hint(r, "X", "Delete") + 18 * S;
+    else if (now == Page::Home && (area == Area::Page || area == Area::Bar)) r.x -= hint(r, "B", area == Area::Page && tab == Tab::Music && view != View::Main ? "Back" : "Menu") + 18 * S;
+    if (keys && (now == Page::SignIn || (now == Page::Home && tab == Tab::Music))) r.x -= hint(r, "X", "Delete") + 18 * S;
+    if (now == Page::Browse && pick == Pick::Songs && !ticked.empty()) r.x -= hint(r, "X", "Add") + 18 * S;
     r.x -= hint(r, "A", "Select") + 18 * S;
     if (now == Page::Home && !list) hint(r, "LB  RB", "Pages");
 }

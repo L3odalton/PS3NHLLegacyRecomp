@@ -43,7 +43,7 @@ int dropdown(const char* id, ImVec2 at, ImVec2 size, const std::string& now, con
 bool menu_item(const char* id, ImVec2 at, ImVec2 size, Icon i, const std::string& label, bool chosen);
 // A line of text to type in. With a controller it is a button that opens the keyboard below;
 // returns true on that and on the Enter key.
-bool field(const char* id, ImVec2 at, ImVec2 size, std::string* v, const char* example, bool controller, bool capitals);
+bool field(const char* id, ImVec2 at, ImVec2 size, std::string* v, const char* example, bool controller, bool capitals, bool blanks = false);
 void wordmark(ImVec2 at);         // "NHL" in silver over "LEGACY" on red, 190 x 100
 void avatar(ImVec2 center, const std::string& name);
 bool title_button(const char* id, ImVec2 at, ImVec2 size, Icon i, bool nav);
