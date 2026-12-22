@@ -11,6 +11,7 @@
 #include "../bug_report.h"
 #include "../ini.h"
 #include "../trax.h"
+#include "imgui_internal.h"
 #include "look.h"
 #include "pages.h"
 #include "plat.h"
@@ -414,6 +415,7 @@ void App::draw_play(ImVec2 o, ImVec2 size)
         else if (retry && !problem.empty() && online) { retry = false; get_season(); }
         else play();
     }
+    if (std::exchange(enter, false)) jump(ready ? "play" : starting ? "t0" : "mode");
     if (ready) focus_on("play");
     if (crashed) {
         const std::string t = "Create bug report";
@@ -429,6 +431,7 @@ void App::draw_play(ImVec2 o, ImVec2 size)
         if (online && (link == Link::Unreachable || (link == Link::Checking && asked.empty()))) look_up();
         else if (online && link == Link::In) get_season();
     }
+    focus_on("mode");
     ImGui::EndDisabled();
 
     std::string say;
@@ -452,22 +455,51 @@ void App::draw_home(ImVec2 o, ImVec2 size)
                                        { Tab::Patches, "t4", "Game patches", Icon::Shield, true }, { Tab::Settings, "t5", "Settings", Icon::Gear, false },
                                        { Tab::Help, "t6", "Help", Icon::Info, false } };
     const float side = 190 * S;
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    // LB and RB turn the menu's pages.
+    if (const int d = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) - ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false); d && g.OpenPopupStack.empty()) {
+        const int n = (int)std::size(kItems);
+        int i = (int)tab;
+        do i = (i + d + n) % n; while (kItems[i].offline && online);
+        tab = kItems[i].tab;
+        enter = true;
+    }
+    // Left and right lead between the menu and the page, wherever the two selected things are:
+    // the general rule looks for a neighbour at the same height and finds none.
+    const ImGuiDir way = g.NavMoveSubmitted ? g.NavMoveDir : ImGuiDir_None;
+    bool in_menu = false;
     ImGui::GetWindowDrawList()->AddRectFilled(o, o + ImVec2(side, size.y), C.side);
     float y = o.y + 10 * S;
     const char* title = "";
     for (const Item& i : kItems) {
         if (i.offline && online) { if (tab == i.tab) tab = Tab::Play; continue; }
         if (menu_item(i.id, ImVec2(o.x, y), ImVec2(side, 40 * S), i.icon, i.label, tab == i.tab)) tab = i.tab;
+        in_menu |= ImGui::IsItemFocused();
+        focus_on(i.id);
         if (tab == i.tab) title = i.label;
         y += 40 * S;
     }
     const ImVec2 at = o + ImVec2(side, 0), in(size.x - side, size.y);
-    if (tab == Tab::Play) { draw_play(at, in); return; }
+    if (in_menu && way == ImGuiDir_Right) { ImGui::NavMoveRequestCancel(); enter = true; }
+    auto back_left = [&] {
+        ImGuiWindow* w = ImGui::GetCurrentWindow();
+        if (way != ImGuiDir_Left || in_menu || g.NavWindow != w) return;
+        const ImRect from = ImGui::WindowRectRelToAbs(w, w->NavRectRel[ImGuiNavLayer_Main]);
+        if (from.Min.x < at.x || from.Min.y < at.y) return;                 // the window's bar has its own row
+        const ImGuiNavItemData& to = g.NavMoveResultLocal;
+        if (to.ID && ImGui::WindowRectRelToAbs(w, to.RectRel).Min.x >= at.x) return;
+        ImGui::NavMoveRequestCancel();
+        jump(kItems[(int)tab].id);
+    };
+    if (tab == Tab::Play) { draw_play(at, in); back_left(); return; }
+    if (std::exchange(enter, false)) jump("old");
     // Until these pages are here the old launcher has them.
     text(at + ImVec2(40 * S, 28 * S), title, 26, C.text, Font::Bold);
     text(at + ImVec2(40 * S, 72 * S), "Still in the old launcher.", 14, C.dim);
     const std::string t = "Open the old launcher";
     if (button("old", at + ImVec2(40 * S, 104 * S), ImVec2(button_width(t), 40 * S), t, Kind::Primary) && plat::start(dir / "NHLLauncher.exe", {}, dir)) quit = true;
+    focus_on("old");
+    back_left();
 }
 
 // The keyboard for a controller, inside the card.

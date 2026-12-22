@@ -277,10 +277,11 @@ bool choice(const char* id, ImVec2 at, ImVec2 size, const char* a, const char* b
 
 bool menu_item(const char* id, ImVec2 at, ImVec2 size, Icon i, const std::string& label, bool chosen)
 {
-    ImGui::SetCursorScreenPos(at);
-    const bool hit = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
+    const ImVec2 in(8 * S, 3 * S);          // room for the selection's frame
+    ImGui::SetCursorScreenPos(at + in);
+    const bool hit = ImGui::InvisibleButton(id, size - in * 2, ImGuiButtonFlags_EnableNav);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (ImGui::IsItemHovered()) dl->AddRectFilled(at, at + size, C.hover);
+    if (ImGui::IsItemHovered()) dl->AddRectFilled(at + in, at + size - in, C.hover, 4 * S);
     if (chosen) dl->AddRectFilled(at, at + ImVec2(3 * S, size.y), C.accent);
     icon(i, at + ImVec2(29 * S, size.y / 2), C.text);
     const Font f = chosen ? Font::Bold : Font::Regular;

@@ -80,6 +80,8 @@ private:
     enum class Link { Out, Checking, In, Unreachable, Old };
     enum class Step { Choose, Browser, Code, Server };
     Tab tab = Tab::Play;
+    bool enter = false;             // the selection goes from the menu into the page
+    bool jumping = false;           // focus is to be taken now, also with the keyboard
     SDL_Texture* photo = nullptr;
     std::string given;              // the server in the download's name
     std::string server, web, name;  // as set, its website, the player
@@ -100,6 +102,7 @@ private:
     bool keys = false;              // the keyboard for the controller is open
 
     void enter_home();
+    void jump(const char* id) { focus = id; jumping = true; }
     void save(const char* section, const char* key, const std::string& value);
     bool helper(Child& c, const std::vector<std::string>& args, const char* log);
     void ask(const std::string& cmd, const std::vector<std::string>& more = {});

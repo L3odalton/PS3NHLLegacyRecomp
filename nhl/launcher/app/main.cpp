@@ -107,7 +107,7 @@ void game_mode(Shell& s, bool on)
         return;
     }
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
-    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoFirst);
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);
     SDL_ShowWindow(s.win);
     SDL_RaiseWindow(s.win);
 }
@@ -160,7 +160,7 @@ struct Script {
         const std::string c = l.substr(0, sp), a = sp == std::string::npos ? "" : l.substr(sp + 1);
         if (c == "pad") {
             if (!pad) { wait = 10; attach(); again = l; return; }
-            down = SDL_GetGamepadButtonFromString(a == "a" || a == "b" ? a.c_str() : ("dp" + a).c_str());
+            down = SDL_GetGamepadButtonFromString(a == "lb" ? "leftshoulder" : a == "rb" ? "rightshoulder" : a == "a" || a == "b" ? a.c_str() : ("dp" + a).c_str());
             SDL_SetJoystickVirtualButton(pad, down, true);
             wait = 2;
         } else if (c == "wait") wait = atoi(a.c_str());
@@ -229,7 +229,11 @@ int main(int, char**)
     }
     if (!plat::first(exe)) return 0;
 
+#ifdef LAUNCHER_TEST
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");    // a script runs behind other windows too
+#else
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+#endif
     SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "NHL Legacy", SDL_GetError(), nullptr);
@@ -256,6 +260,7 @@ int main(int, char**)
     io.ConfigDebugHighlightIdConflicts = false;
     ImGui::GetCurrentContext()->ConfigNavWindowingKeyNext = ImGui::GetCurrentContext()->ConfigNavWindowingKeyPrev = 0;
     ImGui_ImplSDL3_InitForSDLRenderer(s.win, s.ren);
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);     // whichever the player picks up
     ImGui_ImplSDLRenderer3_Init(s.ren);
     look::load_fonts();
     look::set_theme(SDL_GetSystemTheme() == SDL_SYSTEM_THEME_LIGHT);

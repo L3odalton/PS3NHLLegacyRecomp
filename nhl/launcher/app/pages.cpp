@@ -138,8 +138,9 @@ void App::go(Page p, const char* first)
 // The controller needs a place to start on every page; the mouse does not.
 void App::focus_on(const char* id)
 {
-    if (focus != id || !pad_used) return;       // with the mouse it waits for the controller's first press
+    if (focus != id || (!pad_used && !jumping)) return;     // with the mouse it waits for the controller's first press
     focus.clear();
+    jumping = false;
     ImGui::SetKeyboardFocusHere(-1);
     ImGui::SetNavCursorVisible(true);
 }
@@ -603,5 +604,6 @@ void App::draw(ImVec2 o, ImVec2 size)
     ImVec2 r(o.x + size.x - 20 * S, o.y + size.y - bar / 2);
     if (now == Page::Browse || now == Page::SignIn) r.x -= hint(r, "B", "Back") + 18 * S;
     if (now == Page::SignIn && keys) r.x -= hint(r, "X", "Delete") + 18 * S;
-    hint(r, "A", "Select");
+    r.x -= hint(r, "A", "Select") + 18 * S;
+    if (now == Page::Home) hint(r, "LB  RB", "Menu");
 }
