@@ -83,6 +83,7 @@ typedef struct {
     int           stream;   /* SOCK_STREAM or SOCK_STREAM_P2P */
     uint16_t      vport;    /* the P2P vport it was bound to */
     int           listening;
+    int           any;      /* bound to every address, but only loopback on the host */
 } net_socket_slot;
 
 static net_socket_slot s_sockets[SYS_NET_MAX_SOCKETS];
@@ -179,6 +180,7 @@ static int alloc_slot(host_socket_t fd)
             s_sockets[i].stream = 0;
             s_sockets[i].vport = 0;
             s_sockets[i].listening = 0;
+            s_sockets[i].any = 0;
             return i;
         }
     return -1;
@@ -432,6 +434,8 @@ static uint16_t map_bind_port(uint16_t guest_port)
     return guest_port;
 }
 
+static int net_redirect(struct in_addr* out);   /* PS3_NET_REDIRECT, below */
+
 int32_t sys_net_bnet_bind(int32_t s, const sys_net_sockaddr* addr, uint32_t addrlen)
 {
     (void)addrlen;
@@ -463,6 +467,16 @@ int32_t sys_net_bnet_bind(int32_t s, const sys_net_sockaddr* addr, uint32_t addr
 #ifdef SO_REUSEPORT
             setsockopt(s_sockets[s].host_fd, SOL_SOCKET, SO_REUSEPORT, (const char*)&on, sizeof(on));
 #endif
+        }
+    }
+    {
+        /* The replacement server is on this machine (PS3_NET_REDIRECT is a loopback
+         * address, its helper): nothing from outside is for the title, and a socket on
+         * every address would make the Windows firewall ask the player. */
+        struct in_addr to;
+        if (a.sin_addr.s_addr == htonl(INADDR_ANY) && net_redirect(&to) && (ntohl(to.s_addr) >> 24) == 127) {
+            a.sin_addr = to;
+            s_sockets[s].any = 1;
         }
     }
     if (bind(s_sockets[s].host_fd, (struct sockaddr*)&a, sizeof(a)) == HOST_SOCKET_ERROR) {
@@ -878,6 +892,7 @@ int32_t sys_net_bnet_getsockname(int32_t s, sys_net_sockaddr* addr, uint32_t* ad
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
     if (getsockname(s_sockets[s].host_fd, (struct sockaddr*)&a, &len) == HOST_SOCKET_ERROR)
         return host_fail();
+    if (s_sockets[s].any) a.sin_addr.s_addr = htonl(INADDR_ANY);   /* what the title asked for */
     write_sockaddr(EA(addr), EA(addrlen), &a);
     return 0;
 }
