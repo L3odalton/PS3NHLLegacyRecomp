@@ -2,6 +2,7 @@
 #include "plat.h"
 
 #include <windows.h>
+#include <dwmapi.h>
 #include <knownfolders.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -191,6 +192,17 @@ fs::path registered_dir()
     wchar_t buf[2048] = {};
     DWORD n = sizeof buf;
     return RegGetValueW(HKEY_CURRENT_USER, kUninstall, L"InstallLocation", RRF_RT_REG_SZ, nullptr, buf, &n) == ERROR_SUCCESS ? fs::path(buf) : fs::path();
+}
+
+void window_edge(void* native, bool light)
+{
+    const HWND h = (HWND)native;
+    const DWORD round = 2 /* DWMWCP_ROUND */;
+    const BOOL dark = !light;       // decides how bright Windows draws the line
+    const MARGINS shadow = { 0, 0, 1, 0 };
+    DwmSetWindowAttribute(h, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof round);   // Windows 10 ignores it
+    DwmSetWindowAttribute(h, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    DwmExtendFrameIntoClientArea(h, &shadow);
 }
 
 bool start(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd)

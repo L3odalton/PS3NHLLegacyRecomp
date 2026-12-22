@@ -43,6 +43,12 @@ SDL_HitTestResult SDLCALL hit_test(SDL_Window* w, const SDL_Point* p, void*)
     return p->y < kBar * look::S && p->x < g_buttons ? SDL_HITTEST_DRAGGABLE : SDL_HITTEST_NORMAL;
 }
 
+void edge(SDL_Window* w)
+{
+    void* native = SDL_GetPointerProperty(SDL_GetWindowProperties(w), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+    if (native) plat::window_edge(native, look::light);
+}
+
 void draw_bar(Shell& s, ImVec2 o, float W)
 {
     using namespace look;
@@ -59,6 +65,7 @@ void draw_bar(Shell& s, ImVec2 o, float W)
     x -= 40 * S;
     if (title_button("theme", ImVec2(x, o.y + 7 * S), ImVec2(34 * S, 34 * S), look::light ? Icon::Moon : Icon::Sun, true)) {
         set_theme(!look::light);
+        edge(s.win);
         s.app->save_theme();
     }
     g_buttons = x - o.x;
@@ -218,6 +225,7 @@ int main(int, char**)
         for (size_t i = 0; i + 1 < args.size(); i++) if (args[i] == "--script") g_script.f.open(plat::from_utf8(args[i + 1]));
 #endif
         SDL_AddEventWatch(watch, &s);
+        edge(s.win);
         SDL_ShowWindow(s.win);
         int awake = 10;             // frames to draw before the loop may sleep again
         while (!app.quit) {

@@ -38,7 +38,7 @@ add_library(launcher_parts STATIC
 )
 target_include_directories(launcher_parts PUBLIC ${IMGUI} ${UP}/third_party/miniz ${UP})
 target_compile_definitions(launcher_parts PUBLIC UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN IMGUI_DEFINE_MATH_OPERATORS)
-target_link_libraries(launcher_parts PUBLIC SDL3::SDL3-static bcrypt ole32 oleaut32 shell32 winhttp uuid advapi32)
+target_link_libraries(launcher_parts PUBLIC SDL3::SDL3-static bcrypt ole32 oleaut32 shell32 winhttp uuid advapi32 dwmapi)
 
 add_executable(Launcher WIN32 main.cpp app.rc)
 target_link_libraries(Launcher PRIVATE launcher_parts)

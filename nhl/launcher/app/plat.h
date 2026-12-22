@@ -26,6 +26,10 @@ std::string register_app(const fs::path& dir, const std::string& version, uint64
 void unregister_app(const fs::path& dir);          // only what points into dir
 fs::path registered_dir();                         // where the app is installed, or empty
 
+// A window without the system's title bar still gets the system's edge: the thin line, the
+// round corners and the shadow. native is the system's own handle.
+void window_edge(void* native, bool light);
+
 bool start(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd);
 
 std::string utf8(const fs::path& p);
