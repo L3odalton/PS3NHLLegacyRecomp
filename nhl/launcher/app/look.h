@@ -12,6 +12,8 @@ extern Colors C;
 extern bool light;
 extern float S;                 // CSS pixels to screen pixels
 void set_theme(bool light);
+// On a picture everything is drawn as in the dark theme, whatever the player chose.
+struct Dark { Dark(); ~Dark(); Colors was; };
 void load_fonts();
 void begin_frame(float scale);
 
@@ -28,8 +30,15 @@ float check_width(const std::string& label);
 void panel(ImVec2 a, ImVec2 b);
 void progress(ImVec2 at, float width, double frac);
 void tick(ImVec2 at, float size, ImU32 col);
-enum class Icon { Sun, Moon, Minimize, Maximize, Restore, Close, Folder, File, Drive };
+enum class Icon { Sun, Moon, Minimize, Maximize, Restore, Close, Folder, File, Drive, Play, Screen, Music, Shield, Gear, Info };
 void icon(Icon i, ImVec2 center, ImU32 col);
+// One of two, side by side; returns true when the choice has changed.
+bool choice(const char* id, ImVec2 at, ImVec2 size, const char* a, const char* b, bool* first);
+bool menu_item(const char* id, ImVec2 at, ImVec2 size, Icon i, const std::string& label, bool chosen);
+// A line of text to type in. With a controller it is a button that opens the keyboard below;
+// returns true on that and on the Enter key.
+bool field(const char* id, ImVec2 at, ImVec2 size, std::string* v, const char* example, bool controller, bool capitals);
+void avatar(ImVec2 center, const std::string& name);
 bool title_button(const char* id, ImVec2 at, ImVec2 size, Icon i, bool nav);
 float hint(ImVec2 right, const char* key, const char* what);          // returns its width
 }  // namespace look

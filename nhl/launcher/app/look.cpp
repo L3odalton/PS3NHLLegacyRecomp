@@ -42,6 +42,18 @@ void set_theme(bool l)
     st.Colors[ImGuiCol_ScrollbarGrabActive] = v(C.dim);
 }
 
+Dark::Dark() : was(C)
+{
+    C = kDark;
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_WHITE);
+}
+
+Dark::~Dark()
+{
+    C = was;
+    ImGui::PopStyleColor();
+}
+
 void load_fonts()
 {
     const plat::Fonts f = plat::fonts();
@@ -197,7 +209,128 @@ void icon(Icon i, ImVec2 c, ImU32 col)
         dl->AddRect(at(-8, -4), at(8, 5), col, 2 * S, 0, w);
         dl->AddCircleFilled(at(5, 1.5f), 1.2f * S, col);
         break;
+    // The website's icons (web/layout.html), 20 units wide.
+    case Icon::Play: {
+        const ImVec2 p[] = { at(-4, -6), at(6, 0), at(-4, 6) };
+        dl->AddPolyline(p, 3, col, ImDrawFlags_Closed, w);
+        break;
     }
+    case Icon::Screen:
+        dl->AddRect(at(-7, -6), at(7, 3.5f), col, 1 * S, 0, w);
+        dl->AddLine(at(-3, 6.5f), at(3, 6.5f), col, w);
+        break;
+    case Icon::Music: {
+        const ImVec2 p[] = { at(-2.5f, 5), at(-2.5f, -5), at(5.5f, -6.5f), at(5.5f, 3) };
+        dl->AddPolyline(p, 4, col, 0, w);
+        dl->AddCircle(at(-4.5f, 5), 2 * S, col, 0, w);
+        dl->AddCircle(at(3.5f, 3), 2 * S, col, 0, w);
+        break;
+    }
+    case Icon::Shield:
+        dl->PathLineTo(at(0, -7));
+        dl->PathLineTo(at(6, -4.8f));
+        dl->PathLineTo(at(6, -0.5f));
+        dl->PathBezierCubicCurveTo(at(6, 3.5f), at(3.2f, 6), at(0, 7.2f));
+        dl->PathBezierCubicCurveTo(at(-3.2f, 6), at(-6, 3.5f), at(-6, -0.5f));
+        dl->PathLineTo(at(-6, -4.8f));
+        dl->PathStroke(col, ImDrawFlags_Closed, w);
+        break;
+    case Icon::Gear:
+        dl->AddCircle(c, 2.4f * S, col, 0, w);
+        dl->AddCircle(c, 5.2f * S, col, 0, w);
+        for (int k = 0; k < 8; k++) {
+            const ImVec2 d(std::cos(k * IM_PI / 4), std::sin(k * IM_PI / 4));
+            dl->AddLine(c + d * (5.2f * S), c + d * (7.4f * S), col, 2.2f * S);
+        }
+        break;
+    case Icon::Info:
+        dl->AddCircle(c, 7 * S, col, 0, w);
+        dl->AddLine(at(0, -0.8f), at(0, 3.6f), col, w);
+        dl->AddCircleFilled(at(0, -3.4f), 1 * S, col);
+        break;
+    }
+}
+
+bool choice(const char* id, ImVec2 at, ImVec2 size, const char* a, const char* b, bool* first)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float r = 6 * S, half = std::round(size.x / 2);
+    const bool was = *first;
+    dl->AddRectFilled(at, at + size, IM_COL32(20, 20, 20, 176), r);
+    for (int i = 0; i < 2; i++) {
+        const ImVec2 p = at + ImVec2(i * half, 0), sz(i ? size.x - half : half, size.y);
+        const bool on = was == !i;
+        ImGui::SetCursorScreenPos(p);
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton(id, sz, ImGuiButtonFlags_EnableNav)) *first = !i;
+        const ImDrawFlags side = i ? ImDrawFlags_RoundCornersRight : ImDrawFlags_RoundCornersLeft;
+        if (on) dl->AddRectFilled(p, p + sz, kWhite, r, side);
+        else if (ImGui::IsItemHovered()) dl->AddRectFilled(p, p + sz, IM_COL32(255, 255, 255, 24), r, side);
+        ImGui::PopID();
+        const std::string s = i ? b : a;
+        const Font f = on ? Font::Bold : Font::Regular;
+        text(p + (sz - measure(s, 14, f)) * 0.5f, s, 14, on ? rgb(0x141414) : rgb(0xcccccc), f);
+    }
+    dl->AddRect(at, at + size, rgb(0x888888), r, 0, S);
+    return *first != was;
+}
+
+bool menu_item(const char* id, ImVec2 at, ImVec2 size, Icon i, const std::string& label, bool chosen)
+{
+    ImGui::SetCursorScreenPos(at);
+    const bool hit = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (ImGui::IsItemHovered()) dl->AddRectFilled(at, at + size, C.hover);
+    if (chosen) dl->AddRectFilled(at, at + ImVec2(3 * S, size.y), C.accent);
+    icon(i, at + ImVec2(29 * S, size.y / 2), C.text);
+    const Font f = chosen ? Font::Bold : Font::Regular;
+    text(at + ImVec2(50 * S, (size.y - measure(label, 14, f).y) / 2), label, 14, C.text, f);
+    return hit;
+}
+
+bool field(const char* id, ImVec2 at, ImVec2 size, std::string* v, const char* example, bool controller, bool capitals)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(at, at + size, C.bg, 4 * S);
+    bool hit = false, on = false;
+    ImGui::SetCursorScreenPos(at);
+    if (controller) {
+        hit = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
+        const std::string s = v->empty() ? example : *v;
+        text(at + ImVec2(14 * S, (size.y - measure(s, 16).y) / 2), s, 16, v->empty() ? C.edge : C.text);
+    } else {
+        char b[128];
+        snprintf(b, sizeof b, "%s", v->c_str());
+        ImGui::PushFont(font(Font::Regular), font_px(16));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14 * S, (size.y - ImGui::GetFontSize()) / 2));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32_BLACK_TRANS);
+        ImGui::PushStyleColor(ImGuiCol_TextDisabled, C.edge);
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
+        ImGui::SetNextItemWidth(size.x);
+        ImGui::PushID(id);
+        hit = ImGui::InputTextWithHint("##v", example, b, sizeof b, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsNoBlank |
+                                       (capitals ? ImGuiInputTextFlags_CharsUppercase : 0));
+        ImGui::PopID();
+        on = ImGui::IsItemActive();
+        *v = b;
+        ImGui::PopStyleColor(3);
+        ImGui::PopStyleVar();
+        ImGui::PopFont();
+    }
+    dl->AddRect(at, at + size, on ? C.accent : C.edge, 4 * S, 0, on ? 2 * S : S);
+    return hit;
+}
+
+// Colour and letters as on the website (web.go: tone, initials).
+void avatar(ImVec2 c, const std::string& name)
+{
+    static constexpr ImU32 kTone[] = { rgb(0x0f6cbd), rgb(0x8764b8), rgb(0xc239b3), rgb(0x986f0b), rgb(0x038387), rgb(0xca5010) };
+    unsigned sum = 0;
+    for (unsigned char ch : name) sum += ch;
+    ImGui::GetWindowDrawList()->AddCircleFilled(c, 14 * S, kTone[sum % 6]);
+    std::string s = name.substr(0, 2);
+    for (char& ch : s) if (ch >= 'a' && ch <= 'z') ch -= 32;
+    text(c - measure(s, 11, Font::Bold) * 0.5f, s, 11, kWhite, Font::Bold);
 }
 
 bool title_button(const char* id, ImVec2 at, ImVec2 size, Icon i, bool nav)

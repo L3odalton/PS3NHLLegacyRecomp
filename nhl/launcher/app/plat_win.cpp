@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <knownfolders.h>
+#include <map>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <winhttp.h>
@@ -203,6 +204,56 @@ void window_edge(void* native, bool light)
     DwmSetWindowAttribute(h, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof round);   // Windows 10 ignores it
     DwmSetWindowAttribute(h, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
     DwmExtendFrameIntoClientArea(h, &shadow);
+}
+
+void reveal(const fs::path& file)
+{
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + file.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+static std::map<std::wstring, HANDLE> g_doors;
+
+bool first(const fs::path& exe)
+{
+    std::wstring n = exe.wstring();
+    CharLowerBuffW(n.data(), (DWORD)n.size());
+    if (g_doors.count(n)) return true;
+    wchar_t name[64];
+    swprintf(name, 64, L"NHL Legacy launcher %016zx", std::hash<std::wstring>()(n));
+    const HANDLE door = CreateEventW(nullptr, FALSE, FALSE, name);
+    if (!door) return true;
+    if (GetLastError() != ERROR_ALREADY_EXISTS) { g_doors[n] = door; return true; }
+    AllowSetForegroundWindow(ASFW_ANY);         // we have the right to the front, it does not
+    SetEvent(door);
+    CloseHandle(door);
+    return false;
+}
+
+bool knocked()
+{
+    bool any = false;
+    for (const auto& [name, door] : g_doors) any |= WaitForSingleObject(door, 0) == WAIT_OBJECT_0;
+    return any;
+}
+
+int exit_code(int pid, int sdl)
+{
+    const HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    DWORD code = (DWORD)sdl;
+    if (h) { GetExitCodeProcess(h, &code); CloseHandle(h); }
+    return (int)code;
+}
+
+void raise(int pid)
+{
+    EnumWindows([](HWND w, LPARAM p) -> BOOL {
+        DWORD owner = 0;
+        GetWindowThreadProcessId(w, &owner);
+        if (owner != (DWORD)p || !IsWindowVisible(w)) return TRUE;
+        if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+        SetForegroundWindow(w);
+        return FALSE;
+    }, pid);
 }
 
 bool start(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd)

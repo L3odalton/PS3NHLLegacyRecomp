@@ -30,15 +30,15 @@ FetchContent_MakeAvailable(SDL3)
 set(UP ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(IMGUI ${UP}/third_party/imgui)
 add_library(launcher_parts STATIC
-    look.cpp package.cpp pages.cpp plat_win.cpp
+    child.cpp home.cpp look.cpp package.cpp pages.cpp plat_win.cpp
     ${UP}/installer.cpp ${UP}/stock_roster.cpp ${UP}/mod_import.cpp ${UP}/iso9660.cpp ${UP}/pkg.cpp
-    ${UP}/self_decrypt.cpp ${UP}/trax.cpp ${UP}/audio_pack.cpp ${UP}/third_party/miniz/miniz.c
+    ${UP}/self_decrypt.cpp ${UP}/trax.cpp ${UP}/audio_pack.cpp ${UP}/bug_report.cpp ${UP}/third_party/miniz/miniz.c
     ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp
     ${IMGUI}/backends/imgui_impl_sdl3.cpp ${IMGUI}/backends/imgui_impl_sdlrenderer3.cpp
 )
 target_include_directories(launcher_parts PUBLIC ${IMGUI} ${UP}/third_party/miniz ${UP})
 target_compile_definitions(launcher_parts PUBLIC UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN IMGUI_DEFINE_MATH_OPERATORS)
-target_link_libraries(launcher_parts PUBLIC SDL3::SDL3-static bcrypt ole32 oleaut32 shell32 winhttp uuid advapi32 dwmapi)
+target_link_libraries(launcher_parts PUBLIC SDL3::SDL3-static bcrypt ole32 oleaut32 shell32 winhttp uuid advapi32 dwmapi dxgi windowscodecs)
 
 add_executable(Launcher WIN32 main.cpp app.rc)
 target_link_libraries(Launcher PRIVATE launcher_parts)

@@ -1,5 +1,6 @@
-// The launcher's pages. So far: setting the game up, the installation, the start page
-// (still opens the old launcher) and the removal.
+// The launcher's pages: setting the game up, the installation and the removal (pages.cpp),
+// the start page, the sign-in and the way into the game (home.cpp). Graphics, music, mods,
+// patches, settings and help are still in the old launcher.
 #pragma once
 #include <atomic>
 #include <functional>
@@ -9,31 +10,41 @@
 #include <vector>
 
 #include "../installer.h"
+#include "child.h"
 #include "imgui.h"
 #include "package.h"
 
 struct SDL_Window;
+struct SDL_Renderer;
+struct SDL_Texture;
 
 struct App {
     using path = std::filesystem::path;
-    enum class Page { Setup, Browse, Installing, Home, Remove, Removed };
+    enum class Page { Setup, Browse, Installing, Home, SignIn, Remove, Removed };
     enum class Pick { Iso, GameFolder, Update, Target };
 
     SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
     Page page = Page::Setup;
     package::Source source;
     path dir;                       // where the game goes, or is
     bool pad = false;               // a controller is connected
     bool pad_used = false;          // the last input came from one
     bool quit = false;
+    bool away = false;              // the game runs: no window
 
     ~App();
     void start(const std::vector<std::string>& args, const path& exe);
+    void pad_pressed();
+    int game_pid() const { return game_run.pid(); }
+    void poll();                    // takes in what threads and helpers have done; every turn of the loop
     void draw(ImVec2 at, ImVec2 size);
+    float draw_account(ImVec2 right);   // in the window's bar; returns its width
     void drop(const path& p);       // a file or folder dropped on the window
     void picked(Pick what, const path& p);
     void save_theme();
     bool busy() const { return worker.joinable(); }
+    bool waiting() const { return busy() || account.on() || season.on() || connecting; }
 
 private:
     struct Choice { path src; std::string found, error; };
@@ -47,7 +58,9 @@ private:
     bool dir_used = false;          // a complete installation is there
     std::string dir_error, dir_note;
     bool menu = true, desktop = false;
-    // the installation
+    // the work in the background
+    enum class Job { Install, Remove, Prepare, Report };
+    Job job = Job::Install;
     std::thread worker;
     InstallProgress progress;
     std::atomic<double> program_frac{ 0 };
@@ -62,6 +75,53 @@ private:
     std::string list_error;
     std::string focus;              // the item that gets the focus next
 
+    // the start page and the sign-in
+    enum class Tab { Play, Graphics, Music, Mods, Patches, Settings, Help };
+    enum class Link { Out, Checking, In, Unreachable, Old };
+    enum class Step { Choose, Browser, Code, Server };
+    Tab tab = Tab::Play;
+    SDL_Texture* photo = nullptr;
+    std::string given;              // the server in the download's name
+    std::string server, web, name;  // as set, its website, the player
+    bool online = false;
+    Link link = Link::Out;
+    Child account, season, connection, game_run;
+    std::string asked, reply;       // the question the account helper works on, its last line
+    std::string season_reply;
+    double load = -1;               // of the season; below 0: nothing is loading
+    bool loaded = false;            // this look at the season had to load it
+    int year = 0;                   // the season on this computer, 0: none
+    bool want_play = false, connecting = false, crashed = false, retry = false, to_sign = false;
+    std::string problem;            // on the start page
+    std::string run;                // the names of this game's logs
+    path report_file;
+    Step step = Step::Choose;
+    std::string sign_error, typed;
+    bool keys = false;              // the keyboard for the controller is open
+
+    void enter_home();
+    void save(const char* section, const char* key, const std::string& value);
+    bool helper(Child& c, const std::vector<std::string>& args, const char* log);
+    void ask(const std::string& cmd, const std::vector<std::string>& more = {});
+    void answered();
+    void look_up();
+    void sign(Step s, const std::string& error = {});
+    void sign_out();
+    void get_season();
+    void season_done();
+    void play();
+    void prepare();
+    void prepared();
+    void connected(const std::string& l);
+    void start_game();
+    void game_over(int code);
+    void report();
+    void poll_home();
+    void draw_photo(ImVec2 at, ImVec2 size);
+    void draw_play(ImVec2 at, ImVec2 size);
+    void draw_sign(ImVec2 at, ImVec2 size);
+    float draw_keys(ImVec2 at, float width);
+
     void choose(Pick what);
     void open_list(const path& p, const path& from = {});
     void close_list();
@@ -70,7 +130,6 @@ private:
     void load_update();
     void install();
     void remove();
-    void done();
     void focus_on(const char* id);
     void go(Page p, const char* first);
 
@@ -82,6 +141,9 @@ private:
     float row(ImVec2 at, float width, const char* title, const std::vector<std::pair<std::string, ImU32>>& lines, bool ticked,
               const std::vector<struct RowButton>& buttons, bool first = false);
 };
+
+// The server named in the download's file name, or "".
+std::string server_of(const std::filesystem::path& exe);
 
 // Opens the system's own dialog; the answer comes back through App::picked.
 void system_dialog(SDL_Window* w, App::Pick what, const std::filesystem::path& from);

@@ -105,10 +105,11 @@ void App::start(const std::vector<std::string>& args, const path& exe)
         else if (args[i] == "--program" && i + 1 < args.size()) program = plat::from_utf8(args[++i]);
     }
     source = package::find(exe, program);
+    given = server_of(exe);
     const path here = exe.parent_path();
     std::error_code ec;
     if (removing) go(Page::Remove, "remove");
-    else if (!source.zip_size && install_complete(here.wstring())) { dir = here; go(Page::Home, "play"); }
+    else if (!source.zip_size && install_complete(here.wstring())) { dir = here; enter_home(); }
     else {
         const path old = plat::registered_dir();
         if (!source.zip_size && fs::exists(here / "program_files.txt", ec)) dir = here;   // the game files are gone
@@ -125,11 +126,7 @@ void App::start(const std::vector<std::string>& args, const path& exe)
 
 void App::save_theme()
 {
-    const path f = dir / "nhl_settings.ini";
-    Ini ini;
-    if (page != Page::Home || !ini.load(f.wstring())) return;   // setup writes it with the rest
-    ini.set("launcher", "theme", look::light ? "light" : "dark");
-    ini.save(f.wstring(), kIniHead);
+    if (page == Page::Home || page == Page::SignIn) save("launcher", "theme", look::light ? "light" : "dark");   // setup writes it with the rest
 }
 
 void App::go(Page p, const char* first)
@@ -141,9 +138,8 @@ void App::go(Page p, const char* first)
 // The controller needs a place to start on every page; the mouse does not.
 void App::focus_on(const char* id)
 {
-    if (focus != id) return;
+    if (focus != id || !pad_used) return;       // with the mouse it waits for the controller's first press
     focus.clear();
-    if (!pad_used) return;
     ImGui::SetKeyboardFocusHere(-1);
     ImGui::SetNavCursorVisible(true);
 }
@@ -299,6 +295,7 @@ void App::install()
     program_frac = 0;
     work_error.clear();
     const std::string theme = look::light ? "light" : "dark";
+    job = Job::Install;
     worker = std::thread([this, theme, whole = !dir_used] {
         work_error = package::install(source, dir, program_frac, progress.cancel);
         if (work_error.empty() && whole) {
@@ -317,6 +314,7 @@ void App::install()
             Ini ini;
             ini.load((dir / "nhl_settings.ini").wstring());
             ini.set("launcher", "theme", theme);
+            if (!given.empty()) ini.set("online", "server", given);
             ini.save((dir / "nhl_settings.ini").wstring(), kIniHead);
             work_error = plat::register_app(dir, APP_VERSION, package::folder_size(dir), menu, desktop);
             std::error_code ec;
@@ -331,6 +329,7 @@ void App::remove()
     if (busy()) return;
     work_done = false;
     work_error.clear();
+    job = Job::Remove;
     worker = std::thread([this] {
         work_error = package::uninstall(dir, keep);
         std::error_code ec;
@@ -340,8 +339,9 @@ void App::remove()
 }
 
 // A thread that has finished hands its result to the page.
-void App::done()
+void App::poll()
 {
+    poll_home();
     if (load_done && loader.joinable()) {
         loader.join();
         load_done = false;
@@ -352,8 +352,15 @@ void App::done()
     if (!work_done || !worker.joinable()) return;
     worker.join();
     work_done = false;
-    if (page == Page::Remove) { if (work_error.empty()) go(Page::Removed, "close"); return; }
-    if (work_error.empty()) go(Page::Home, "play");
+    if (job == Job::Remove) { if (work_error.empty()) go(Page::Removed, "close"); return; }
+    if (job == Job::Prepare) { prepared(); return; }
+    if (job == Job::Report) {
+        crashed = false;
+        problem = work_error.empty() ? "" : "The bug report could not be created.";
+        if (work_error.empty()) plat::reveal(report_file);
+        return;
+    }
+    if (work_error.empty()) enter_home();
     else if (work_error == "cancelled") { work_error.clear(); check_dir(); go(Page::Setup, "install"); }
     else focus = "again";
 }
@@ -549,23 +556,6 @@ void App::draw_installing(ImVec2 o, ImVec2 size)
     focus_on("cancel");
 }
 
-void App::draw_home(ImVec2 o, ImVec2 size)
-{
-    const std::string head = "NHL Legacy", sub = "Update 1.01";
-    const ImVec2 h = measure(head, 34, Font::Bold), s = measure(sub, 14);
-    float y = o.y + std::round((size.y - 150 * S) / 2);
-    text(ImVec2(o.x + (size.x - h.x) / 2, y), head, 34, C.text, Font::Bold);
-    y += h.y + 4 * S;
-    text(ImVec2(o.x + (size.x - s.x) / 2, y), work_error.empty() ? sub : work_error, 14, work_error.empty() ? C.dim : C.error);
-    y += 40 * S;
-    // Until the pages for playing are here the old launcher starts the game.
-    if (button("play", ImVec2(o.x + (size.x - 158 * S) / 2, y), ImVec2(158 * S, 50 * S), "Play", Kind::Primary, true, 19)) {
-        if (plat::start(dir / "NHLLauncher.exe", {}, dir)) quit = true;
-        else work_error = "NHLLauncher.exe is missing.";
-    }
-    focus_on("play");
-}
-
 void App::draw_remove(ImVec2 o, ImVec2 size)
 {
     const bool gone = page == Page::Removed;
@@ -597,7 +587,6 @@ void App::draw_remove(ImVec2 o, ImVec2 size)
 
 void App::draw(ImVec2 o, ImVec2 size)
 {
-    done();
     const float bar = pad ? 40 * S : 0;
     const ImVec2 in(size.x, size.y - bar);
     const Page now = page;
@@ -606,11 +595,13 @@ void App::draw(ImVec2 o, ImVec2 size)
     case Page::Browse: draw_list(o, in); break;
     case Page::Installing: draw_installing(o, in); break;
     case Page::Home: draw_home(o, in); break;
+    case Page::SignIn: draw_sign(o, in); break;
     case Page::Remove:
     case Page::Removed: draw_remove(o, in); break;
     }
     if (!pad) return;
     ImVec2 r(o.x + size.x - 20 * S, o.y + size.y - bar / 2);
-    if (now == Page::Browse) r.x -= hint(r, "B", "Back") + 18 * S;
+    if (now == Page::Browse || now == Page::SignIn) r.x -= hint(r, "B", "Back") + 18 * S;
+    if (now == Page::SignIn && keys) r.x -= hint(r, "X", "Delete") + 18 * S;
     hint(r, "A", "Select");
 }

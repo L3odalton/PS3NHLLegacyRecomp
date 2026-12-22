@@ -66,14 +66,18 @@ std::string import_mod(const std::wstring& install_dir, const std::wstring& src,
                        const std::atomic<bool>* cancel, std::string* summary);
 // Rebuilds data\hdd0\game\BLUS31540 from data\update + the enabled mods (higher in the
 // load order wins). "" or an error; summary gets a one-line result.
-std::string compose_hdd0(const std::wstring& install_dir, std::string* summary);
+// [NHL-LC] season = a folder laid out like a mod: it alone goes on top of the update, the
+// player's mods stay out (online, where the server decides what is played). It need not exist.
+std::string compose_hdd0(const std::wstring& install_dir, std::string* summary, const std::wstring& season = L"");
 // Rosters (#257): a mod may carry roster\SYS-DATA (a roster save's data, as RPCS3 /
 // save tools export it). One roster source is active: [launcher] roster = mod name,
 // "" = the player's own saved rosters / the game's built-in one. apply_roster puts the
 // active source in the save slot the game auto-loads at boot; "" or an error.
 std::string active_roster(const std::wstring& install_dir);
 void set_active_roster(const std::wstring& install_dir, const std::string& mod);
-std::string apply_roster(const std::wstring& install_dir, std::string* summary);
+// [NHL-LC] season: that folder's roster instead, as a source of its own (what the player had
+// comes back without it).
+std::string apply_roster(const std::wstring& install_dir, std::string* summary, const std::wstring& season = L"");
 
 struct InstallProgress {
     std::atomic<int> step{ 0 }, steps{ 1 };

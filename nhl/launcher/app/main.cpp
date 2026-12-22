@@ -62,7 +62,9 @@ void draw_bar(Shell& s, ImVec2 o, float W)
     if (title_button("max", ImVec2(x + b, o.y), ImVec2(b, h), max ? Icon::Restore : Icon::Maximize, false))
         max ? SDL_RestoreWindow(s.win) : SDL_MaximizeWindow(s.win);
     if (title_button("x", ImVec2(x + 2 * b, o.y), ImVec2(b, h), Icon::Close, false)) s.app->quit = true;
-    x -= 40 * S;
+    x -= 6 * S;
+    if (const float w = s.app->draw_account(ImVec2(x, o.y + h / 2)); w > 0) x -= w + 4 * S;
+    x -= 34 * S;
     if (title_button("theme", ImVec2(x, o.y + 7 * S), ImVec2(34 * S, 34 * S), look::light ? Icon::Moon : Icon::Sun, true)) {
         set_theme(!look::light);
         edge(s.win);
@@ -95,6 +97,21 @@ void frame(Shell& s)
     s.drawing = false;
 }
 
+// While the game runs the launcher is out of the way, and the controller is the game's alone.
+void game_mode(Shell& s, bool on)
+{
+    if (on) {
+        SDL_HideWindow(s.win);
+        ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual);
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+        return;
+    }
+    SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoFirst);
+    SDL_ShowWindow(s.win);
+    SDL_RaiseWindow(s.win);
+}
+
 // While Windows moves or resizes the window our loop stands still; this keeps drawing.
 bool SDLCALL watch(void* p, SDL_Event* e)
 {
@@ -107,7 +124,8 @@ bool SDLCALL watch(void* p, SDL_Event* e)
 // launcher_test --script <file>: one command per line, run in order.
 //   pad <a|b|up|down|left|right>  presses the button       wait <frames>
 //   game|update|dir <path>        as if picked             shot <file.bmp>
-//   size <w> <h>                  of the window
+//   size <w> <h>                  of the window             click <x> <y>, in CSS pixels
+//   type <text>                   played                    until the game has started and ended
 //   idle <seconds>                until the work ends      quit
 struct Script {
     std::ifstream f;
@@ -116,6 +134,7 @@ struct Script {
     int down = -1;
     std::string shot, again;
     Uint64 until = 0;
+    bool played = false, gone = false;
     void attach()
     {
         SDL_VirtualJoystickDesc d;
@@ -130,7 +149,8 @@ struct Script {
         if (!f.is_open()) return;
         if (wait > 0 && down >= 0) { wait--; return; }
         if (down >= 0) { SDL_SetJoystickVirtualButton(pad, down, false); down = -1; wait = 3; return; }
-        if (until) { if (app.busy() && SDL_GetTicks() < until) return; until = 0; wait = 3; }
+        if (played) { if (!app.away) { if (gone) { played = gone = false; wait = 5; } } else gone = true; return; }
+        if (until) { if (app.waiting() && SDL_GetTicks() < until) return; until = 0; wait = 3; }
         if (wait > 0) { wait--; return; }
         std::string l;
         if (!again.empty()) l.swap(again);
@@ -148,9 +168,30 @@ struct Script {
         else if (c == "update") app.picked(App::Pick::Update, plat::from_utf8(a));
         else if (c == "dir") app.picked(App::Pick::Target, plat::from_utf8(a));
         else if (c == "shot") shot = a;
+        else if (c == "played") played = true;
         else if (c == "idle") until = SDL_GetTicks() + (Uint64)atoi(a.c_str()) * 1000;
         else if (c == "size") { int w = 0, h = 0; sscanf(a.c_str(), "%d %d", &w, &h); SDL_SetWindowSize(app.window, w, h); wait = 5; }
-        else if (c == "quit") app.quit = true;
+        else if (c == "click") {
+            float x = 0, y = 0;
+            sscanf(a.c_str(), "%f %f", &x, &y);
+            for (int i = 0; i < 3; i++) {
+                SDL_Event e = {};
+                e.type = i == 0 ? SDL_EVENT_MOUSE_MOTION : i == 1 ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+                if (!i) { e.motion.windowID = SDL_GetWindowID(app.window); e.motion.x = x * look::S; e.motion.y = y * look::S; }
+                else { e.button.windowID = SDL_GetWindowID(app.window); e.button.button = SDL_BUTTON_LEFT; e.button.down = i == 1; e.button.x = x * look::S; e.button.y = y * look::S; }
+                SDL_PushEvent(&e);
+            }
+            wait = 8;
+        } else if (c == "type") {
+            static std::string t;
+            t = a;
+            SDL_Event e = {};
+            e.type = SDL_EVENT_TEXT_INPUT;
+            e.text.windowID = SDL_GetWindowID(app.window);
+            e.text.text = t.c_str();
+            SDL_PushEvent(&e);
+            wait = 5;
+        } else if (c == "quit") app.quit = true;
     }
 } g_script;
 #endif
@@ -186,6 +227,7 @@ int main(int, char**)
         std::filesystem::copy_file(exe, copy, std::filesystem::copy_options::overwrite_existing, ec);
         return !ec && plat::start(copy, { "--remove", plat::utf8(exe.parent_path()) }, copy.parent_path()) ? 0 : 1;
     }
+    if (!plat::first(exe)) return 0;
 
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
     SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
@@ -222,6 +264,7 @@ int main(int, char**)
         App app;
         s.app = &app;
         app.window = s.win;
+        app.renderer = s.ren;
         app.start(args, exe);
 #ifdef LAUNCHER_TEST
         for (size_t i = 0; i + 1 < args.size(); i++) if (args[i] == "--script") g_script.f.open(plat::from_utf8(args[i + 1]));
@@ -229,10 +272,11 @@ int main(int, char**)
         SDL_AddEventWatch(watch, &s);
         edge(s.win);
         SDL_ShowWindow(s.win);
+        bool away = false;
         int awake = 10;             // frames to draw before the loop may sleep again
         while (!app.quit) {
             SDL_Event e;
-            bool got = awake > 0 ? SDL_PollEvent(&e) : SDL_WaitEventTimeout(&e, app.busy() ? 33 : 100);
+            bool got = awake > 0 ? SDL_PollEvent(&e) : SDL_WaitEventTimeout(&e, app.waiting() ? 33 : 100);
             for (; got; got = SDL_PollEvent(&e)) {
                 awake = 10;
                 ImGui_ImplSDL3_ProcessEvent(&e);
@@ -240,7 +284,7 @@ int main(int, char**)
                 case SDL_EVENT_QUIT:
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED: app.quit = true; break;
                 case SDL_EVENT_DROP_FILE: app.drop(plat::from_utf8(e.drop.data)); break;
-                case SDL_EVENT_GAMEPAD_BUTTON_DOWN: app.pad_used = true; break;
+                case SDL_EVENT_GAMEPAD_BUTTON_DOWN: app.pad_pressed(); break;
                 case SDL_EVENT_MOUSE_BUTTON_DOWN:
                 case SDL_EVENT_KEY_DOWN: app.pad_used = false; break;
                 }
@@ -256,7 +300,13 @@ int main(int, char**)
                 { std::lock_guard<std::mutex> l(g_answers_lock); if (g_answers.empty()) break; a = g_answers.front(); g_answers.pop_front(); }
                 app.picked(a.what, a.p);
             }
-            if (SDL_GetWindowFlags(s.win) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
+            app.poll();
+            if (plat::knocked()) {
+                if (app.away) plat::raise(app.game_pid());
+                else { SDL_RestoreWindow(s.win); SDL_RaiseWindow(s.win); }
+            }
+            if (app.away != away) game_mode(s, away = app.away);
+            if (away || SDL_GetWindowFlags(s.win) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
             frame(s);
 #ifdef LAUNCHER_TEST
             if (!g_script.shot.empty()) {
