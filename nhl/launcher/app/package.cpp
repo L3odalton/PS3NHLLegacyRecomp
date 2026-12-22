@@ -17,7 +17,7 @@ constexpr const char* kList = "program_files.txt";
 constexpr const char* kBuild = "version.txt";
 constexpr const char* kNews = "whats_new.txt";
 // What belongs to the program when it lies in a folder (and what goes into the package).
-const char* const kFiles[] = { "NHLLegacy.exe", "NHLLauncher.exe", "lcconnect.exe", "SDL3.dll", "msvcp140.dll",
+const char* const kFiles[] = { "NHLLegacy.exe", "shaders.bin", "NHLLauncher.exe", "lcconnect.exe", "SDL3.dll", "msvcp140.dll",
                                "vcruntime140.dll", "vcruntime140_1.dll", "README.txt", kBuild, kNews };
 const char* const kDirs[] = { "ffmpeg", "licenses", "tools/ealayer3" };
 

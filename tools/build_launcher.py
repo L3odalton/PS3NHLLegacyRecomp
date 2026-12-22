@@ -1,9 +1,10 @@
 """Builds "NHL Legacy.exe", the one file the players of a server get.
 
-    python tools/build_launcher.py [--server <folder>] [--update <file.pkg>] [--out <file.exe>]
+    python tools/build_launcher.py [--server <folder>] [--update <file.pkg>] [--game <folder>] [--out <file.exe>]
 
 --server  the source of Legacy Connected, which the connection helper is built from
 --update  your copy of the official 1.01 update; without it it is loaded from Sony
+--game    a game folder whose compiled shaders go into the file, besides the installed game's
 --out     where the file goes (default: dist/NHL Legacy.exe)
 
 What is already built stays: the first run takes about 20 to 40 minutes, the next ones as long
@@ -15,6 +16,7 @@ import glob
 import hashlib
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -176,6 +178,50 @@ def get_parts(program):
         f.write(PARTS_SHA256)
 
 
+def installed_game():
+    """The folder the launcher has installed the game into on this computer."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\NHL Legacy") as k:
+            return [winreg.QueryValueEx(k, "InstallLocation")[0]]
+    except OSError:
+        return []
+
+
+def read_shaders(path, into):
+    """The whole records of a fxc_cache.bin (fxc_load in rsx_d3d12_backend.c), by their key."""
+    if not os.path.isfile(path):
+        return
+    with open(path, "rb") as f:
+        data = f.read()
+    head, at = struct.Struct("<IIQQIII"), 0
+    while at + head.size <= len(data):
+        magic, kind, k1, k2, length, size, check = head.unpack_from(data, at)
+        end = at + head.size + size
+        if magic != 0x31435846 or not size or end > len(data):
+            break
+        h = 2166136261
+        for b in data[at + head.size:end]:
+            h = (h ^ b) * 16777619 & 0xFFFFFFFF
+        if h != check:
+            break
+        into.setdefault((kind, k1, k2, length), data[at:end])
+        at = end
+
+
+def collect_shaders(program, games):
+    """Every shader the game has compiled here goes along, so that the players' first match does
+    not stop for them. They fit any graphics card. What was collected once stays."""
+    file, found = os.path.join(program, "shaders.bin"), {}
+    read_shaders(file, found)
+    for g in games:
+        read_shaders(os.path.join(g, "user", "shadercache", "fxc_cache.bin"), found)
+    with open(file + ".part", "wb") as f:
+        f.writelines(found.values())
+    os.replace(file + ".part", file)
+    say(f"{len(found)} compiled shaders go along")
+
+
 def version():
     """The number at the top of whats_new.txt, which the launcher shows its player."""
     with open(NEWS, encoding="utf-8") as f:
@@ -190,6 +236,7 @@ def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--server", default=beside[0] if beside else "")
     a.add_argument("--update")
+    a.add_argument("--game", action="append", default=[])
     a.add_argument("--out", default=os.path.join(ROOT, "dist", "NHL Legacy.exe"))
     a = a.parse_args()
     check_tools(a.server)
@@ -212,6 +259,8 @@ def main():
     shutil.copy2(NEWS, program)
     shutil.copy2(os.path.join(ROOT, "nhl", "build", "NHLLegacy.exe"), program)
     shutil.copy2(os.path.join(ROOT, "nhl", "build_launcher", "NHLLauncher.exe"), program)
+
+    collect_shaders(program, a.game + installed_game())
 
     say("Packing")
     out = os.path.abspath(a.out)

@@ -52,6 +52,10 @@ changed. It loads the 1.01 update from Sony, or takes yours with `--update <file
 it needs Python 3.11 or newer and Go 1.27 or newer besides the tools above. The file holds
 translated code of the game: it is for the players of your own server, not for publishing.
 
+The shaders your installed game has compiled so far go into the file as well, so that your
+players' first match does not stop for them. Play a match before you build it; `--game <folder>`
+adds the ones of another game folder.
+
 The sections below are the same steps by hand.
 
 ---

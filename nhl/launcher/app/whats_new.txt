@@ -1,3 +1,6 @@
+1925 | 22 December 2026
+- The first match stops less often: most shaders now come with the game.
+
 1924 | 22 December 2026
 - The Play page has a logo.
 
