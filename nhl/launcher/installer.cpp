@@ -8,6 +8,9 @@
 #include <algorithm>
 #include <filesystem>
 #include <iterator>
+#include <atomic>
+#include <set>
+#include <thread>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -113,6 +116,9 @@ bool same_size(const fs::path& file, uint64_t size)
     return fs::is_regular_file(file, ec) && fs::file_size(file, ec) == size;
 }
 
+// Finished before, so this run can skip it.
+bool in_place(const InstallProgress& p, const fs::path& file, uint64_t size) { return !p.anew && same_size(file, size); }
+
 bool is_iso(const std::wstring& src)
 {
     std::error_code ec;
@@ -159,7 +165,8 @@ void copy_file(const fs::path& from, const fs::path& to, InstallProgress& p, dou
     fs::create_directories(to.parent_path(), ec);
     CopyCtx c{ &p, f0, f1 };
     BOOL cancel = FALSE;
-    if (!CopyFileExW(from.c_str(), to.c_str(), copy_progress, &c, &cancel, 0)) {
+    const fs::path tmp = to.wstring() + L".part";   // a stopped repair leaves the old file
+    if (!CopyFileExW(from.c_str(), tmp.c_str(), copy_progress, &c, &cancel, 0) || !MoveFileExW(tmp.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         check_cancel(p);
         throw std::runtime_error("could not copy " + narrow(from.wstring()) + " to " + narrow(to.wstring()));
     }
@@ -181,7 +188,7 @@ void step_extract_iso(const std::wstring& iso_path, const fs::path& dest, Instal
         if (!wanted(f)) continue;
         count++;
         const fs::path out = dest / fs::path(widen(f.path));
-        if (same_size(out, f.size)) { done += f.size; skipped++; continue; }   // resume
+        if (in_place(p, out, f.size)) { done += f.size; skipped++; continue; }   // resume
         p.set_label("Extracting " + f.path);
         std::error_code ec;
         fs::create_directories(out.parent_path(), ec);
@@ -215,7 +222,7 @@ void step_cache(const fs::path& usrdir, const fs::path& cache, InstallProgress& 
         const fs::path from = usrdir / f, to = cache / f;
         const uint64_t n = fs::file_size(from, ec);
         if (ec) throw std::runtime_error(std::string("the disc is missing PS3_GAME/USRDIR/") + f);
-        if (!same_size(to, n)) {
+        if (!in_place(p, to, n)) {
             p.set_label(std::string("Building the game cache: ") + f);
             copy_file(from, to, p, (double)done / total, (double)(done + n) / total);
         }
@@ -298,7 +305,7 @@ int carve_archive(const fs::path& archive, const fs::path& out_dir, InstallProgr
         const fs::path out = out_dir / name;
         const uint64_t len = pos - found[k];
         movies++;
-        if (same_size(out, len)) continue;
+        if (in_place(p, out, len)) continue;
         FILE* o = _wfopen((out.wstring() + L".part").c_str(), L"wb");
         if (!o) throw std::runtime_error("cannot write " + narrow(out.wstring()));
         _fseeki64(f, (long long)found[k], SEEK_SET);
@@ -350,7 +357,7 @@ int eb_vp6_entries(const fs::path& archive, const fs::path& out_dir, InstallProg
         snprintf(out_name, sizeof out_name, "%s_%08llX.vp6", base.c_str(), (unsigned long long)off);
         const fs::path out = out_dir / out_name;
         n++;
-        if (same_size(out, size)) continue;
+        if (in_place(p, out, size)) continue;
         FILE* o = _wfopen((out.wstring() + L".part").c_str(), L"wb");
         if (!o) throw std::runtime_error("cannot write " + narrow(out.wstring()));
         _fseeki64(f, (long long)off, SEEK_SET);
@@ -488,7 +495,7 @@ void update_from_folder(const fs::path& src, const fs::path& update, const fs::p
             throw std::runtime_error(std::string("the update folder's ") + f.path +
                                      " is not the official 1.01 file (pick the .pkg instead?)");
         }
-        if (!same_size(to, f.size)) copy_file(from, to, p, p.frac, p.frac);
+        if (!in_place(p, to, f.size)) copy_file(from, to, p, p.frac, p.frac);
     }
     std::vector<fs::path> extra;
     uint64_t total = 0, done = 0;
@@ -667,6 +674,18 @@ bool install_complete(const std::wstring& install_dir)
            fs::exists(inst / "data" / "update" / "USRDIR" / "EBOOT.BIN", ec);
 }
 
+// [NHL-LC] The "year = 2026" line of a mod's season file (the game reads the rest, nhl_t32_roster.cpp).
+int season_year(const std::wstring& mod_dir)
+{
+    FILE* f = _wfopen((fs::path(mod_dir) / "USRDIR" / "season" / "season.txt").c_str(), L"rb");
+    if (!f) return 0;
+    char line[256];
+    int year = 0;
+    while (!year && fgets(line, sizeof line, f)) sscanf(line, " year = %d", &year);
+    fclose(f);
+    return year;
+}
+
 std::vector<ModInfo> list_mods(const std::wstring& install_dir)
 {
     const fs::path inst = install_dir;
@@ -680,9 +699,13 @@ std::vector<ModInfo> list_mods(const std::wstring& install_dir)
         ModInfo m;
         m.name = narrow(it->path().filename().wstring());
         for (auto f = fs::recursive_directory_iterator(it->path(), ec); f != fs::recursive_directory_iterator(); f.increment(ec))
-            if (f->is_regular_file(ec)) m.files++;
+            if (f->is_regular_file(ec)) {
+                m.files++;
+                m.game_files += f->path().parent_path() != it->path() / "roster";
+            }
         m.enabled = ini.get("mods", m.name, "1") != "0";
         m.roster = fs::is_regular_file(it->path() / "roster" / "SYS-DATA", ec);
+        if (m.roster && !(m.season = season_year(it->path().wstring()))) m.season = std::max(0, roster_season(it->path() / "roster" / "SYS-DATA"));
         out.push_back(std::move(m));
     }
     // Load order: [launcher] mod_order first, then the rest alphabetically.
@@ -733,7 +756,7 @@ void set_mod_enabled(const std::wstring& install_dir, const std::string& name, b
     ini.save(ini_path.wstring(), "; NHL Legacy native settings. Written by NHLLauncher; hand edits are kept.");
 }
 
-std::string compose_hdd0(const std::wstring& install_dir, std::string* summary)
+std::string compose_hdd0(const std::wstring& install_dir, std::string* summary, const std::wstring& season)
 {
     const fs::path inst = install_dir, update = inst / "data" / "update";
     const fs::path hdd0 = inst / "data" / "hdd0", game = hdd0 / "game" / kTitleId, manifest = hdd0 / "composed.txt";
@@ -742,56 +765,94 @@ std::string compose_hdd0(const std::wstring& install_dir, std::string* summary)
 
     // Wanted files: relative path (case-folded key) -> source. Mods override the
     // update; among mods the one higher in the load order wins.
-    std::map<std::wstring, std::pair<fs::path, fs::path>> want;
+    struct File { fs::path rel, src; uintmax_t size = 0; fs::file_time_type time; };
+    std::map<std::wstring, File> want;
     int from_mods = 0;
-    auto add_tree = [&](const fs::path& root, bool mod) {
+    const std::string active = season.empty() ? active_roster(install_dir) : "";
+    // The season's file belongs to the roster that is played: of the mods only that one's counts.
+    enum class Take { All, NoSeason, Season };
+    auto key_of = [](const fs::path& rel) {
+        std::wstring key = rel.generic_wstring();
+        CharLowerBuffW(key.data(), (DWORD)key.size());
+        return key;
+    };
+    auto add_tree = [&](const fs::path& root, bool mod, Take take = Take::All) {
         for (auto it = fs::recursive_directory_iterator(root, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
             if (!it->is_regular_file(ec) || shell_junk(it->path())) continue;
-            const fs::path rel = fs::relative(it->path(), root, ec);
-            std::wstring key = rel.generic_wstring();
-            CharLowerBuffW(key.data(), (DWORD)key.size());
+            const fs::path rel = it->path().lexically_relative(root);
+            const std::wstring key = key_of(rel);
             if (mod && key.rfind(L"roster/", 0) == 0) continue;   // a mod's roster is a save, not a game file (apply_roster)
-            want[key] = { rel, it->path() };
+            if (take != Take::All && (key.rfind(L"usrdir/season/", 0) == 0) != (take == Take::Season)) continue;
+            want[key] = { rel, it->path(), it->file_size(ec), it->last_write_time(ec) };
             from_mods += mod;
         }
     };
     add_tree(update, false);
-    const std::vector<ModInfo> mods = list_mods(install_dir);
+    if (!season.empty()) add_tree(season, true);
+    if (active == kServerRoster && has_server_roster(install_dir)) add_tree(inst / "data" / "season", true);
+    const std::vector<ModInfo> mods = season.empty() ? list_mods(install_dir) : std::vector<ModInfo>();
     for (auto m = mods.rbegin(); m != mods.rend(); ++m)   // bottom of the list first: the top one wins
-        if (m->enabled) add_tree(inst / "mods" / fs::path(widen(m->name)), true);
+        if (m->enabled) add_tree(inst / "mods" / fs::path(widen(m->name)), true, Take::NoSeason);
+    for (const ModInfo& m : mods)
+        if (m.roster && m.name == active) add_tree(inst / "mods" / fs::path(widen(m.name)), true, Take::Season);
     if (fs::exists(inst / "data" / "trax" / "USRDIR", ec)) add_tree(inst / "data" / "trax", true);   // #318 EA Trax songs, on top
 
-    // Drop what the previous compose placed. No manifest = an older install that
-    // copied files in: that folder is launcher-owned, so clear it.
-    if (FILE* f = _wfopen(manifest.c_str(), L"rb")) {
-        char line[2048];
-        while (fgets(line, sizeof line, f)) {
-            std::string l = line;
-            while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
-            if (!l.empty()) fs::remove(game / fs::path(widen(l)), ec);
+    // What is there already stays: placing a season's 13,000 files anew takes 20 seconds, at
+    // every start of the game. A placed file has its source's size and time.
+    std::map<std::wstring, std::pair<uintmax_t, fs::file_time_type>> there;
+    if (fs::exists(manifest, ec)) {
+        for (auto it = fs::recursive_directory_iterator(game, ec); it != fs::recursive_directory_iterator(); it.increment(ec))
+            if (it->is_regular_file(ec)) there[key_of(it->path().lexically_relative(game))] = { it->file_size(ec), it->last_write_time(ec) };
+        // Drop what the previous compose placed and nobody wants any more.
+        if (FILE* f = _wfopen(manifest.c_str(), L"rb")) {
+            char line[2048];
+            while (fgets(line, sizeof line, f)) {
+                std::string l = line;
+                while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+                if (!l.empty() && !want.count(key_of(widen(l)))) fs::remove(game / fs::path(widen(l)), ec);
+            }
+            fclose(f);
         }
-        fclose(f);
     } else {
+        // No manifest = an older install that copied files in: that folder is launcher-owned, so clear it.
         fs::remove_all(game, ec);
     }
 
+    // The list goes first: whatever stops this half-way, the next compose knows every file placed.
     fs::create_directories(game, ec);
     FILE* mf = _wfopen(manifest.c_str(), L"wb");
     if (!mf) return "cannot write " + narrow(manifest.wstring());
-    int linked = 0, copied = 0;
-    for (const auto& [key, rs] : want) {
-        const fs::path dst = game / rs.first;
-        fs::create_directories(dst.parent_path(), ec);
-        fs::remove(dst, ec);
-        if (CreateHardLinkW(dst.c_str(), rs.second.c_str(), nullptr)) linked++;
-        else if (CopyFileW(rs.second.c_str(), dst.c_str(), FALSE)) copied++;
-        else { fclose(mf); return "cannot place " + narrow(rs.first.wstring()); }
-        fprintf(mf, "%s\n", narrow(rs.first.generic_wstring()).c_str());
+    for (const auto& [key, w] : want) fprintf(mf, "%s\n", narrow(w.rel.generic_wstring()).c_str());
+    if (fclose(mf)) return "cannot write " + narrow(manifest.wstring());
+    int kept = 0;
+    std::vector<const File*> todo;
+    std::set<fs::path> dirs;
+    for (const auto& [key, w] : want) {
+        if (const auto t = there.find(key); t != there.end() && t->second.first == w.size && t->second.second == w.time) { kept++; continue; }
+        todo.push_back(&w);
+        if (dirs.insert(w.rel.parent_path()).second) fs::create_directories(game / w.rel.parent_path(), ec);
     }
-    fclose(mf);
+    std::atomic<size_t> next = 0;
+    std::atomic<int> linked = 0, copied = 0;
+    std::atomic<const File*> failed = nullptr;
+    auto place = [&] {
+        for (size_t i; !failed && (i = next++) < todo.size();) {
+            const fs::path dst = game / todo[i]->rel;
+            const wchar_t* src = todo[i]->src.c_str();
+            if (CreateHardLinkW(dst.c_str(), src, nullptr)) { linked++; continue; }
+            DeleteFileW(dst.c_str());
+            if (CreateHardLinkW(dst.c_str(), src, nullptr)) linked++;
+            else if (CopyFileW(src, dst.c_str(), FALSE)) copied++;
+            else failed = todo[i];
+        }
+    };
+    std::vector<std::thread> hands;
+    for (unsigned i = 0; i < std::clamp(std::thread::hardware_concurrency(), 1u, 8u); i++) hands.emplace_back(place);
+    for (std::thread& h : hands) h.join();
+    if (const File* f = failed) return "cannot place " + narrow(f->rel.wstring());
     if (summary)
-        *summary = std::to_string(want.size()) + " update files (" + std::to_string(from_mods) + " from mods), " +
-                   std::to_string(linked) + " linked, " + std::to_string(copied) + " copied";
+        *summary = std::to_string(want.size()) + " update files (" + std::to_string(from_mods) + " from mods), " + std::to_string(kept) +
+                   " kept, " + std::to_string(linked) + " linked, " + std::to_string(copied) + " copied";
     return "";
 }
 
@@ -824,6 +885,12 @@ std::string active_roster(const std::wstring& install_dir)
     Ini ini;
     ini.load((fs::path(install_dir) / "nhl_settings.ini").wstring());
     return ini.get("launcher", "roster");
+}
+
+bool has_server_roster(const std::wstring& install_dir)
+{
+    std::error_code ec;
+    return fs::is_regular_file(fs::path(install_dir) / "data" / "season" / "roster" / "SYS-DATA", ec);
 }
 
 void set_active_roster(const std::wstring& install_dir, const std::string& mod)
@@ -864,7 +931,8 @@ bool write_text(const fs::path& f, const std::string& s)
     return fclose(fp) == 0;
 }
 
-std::wstring roster_key(const std::string& src) { return src.empty() ? L"_own" : L"mod-" + widen(src); }
+constexpr const char* kSeasonRoster = ":season";   // [NHL-LC] the server's; no mod's folder can have that name
+std::wstring roster_key(const std::string& src) { return src.empty() ? L"_own" : src == kSeasonRoster ? L"_season" : src == kServerRoster ? L"_server" : L"mod-" + widen(src); }
 
 // Builds savedata\<title>0200 from mods\<mod>\roster: SYS-DATA, a PARAM.SFO like the
 // game writes (ps3_psf_build), the mod's ICON0.PNG or the profile save's. title =
@@ -945,7 +1013,37 @@ std::string ensure_stock_roster(const fs::path& inst, const fs::path& save, cons
 }
 }  // namespace
 
-std::string apply_roster(const std::wstring& install_dir, std::string* summary)
+int own_roster_season(const std::wstring& install_dir)
+{
+    const fs::path user = user_dir(install_dir), stash = user / "rosters";
+    const fs::path at = read_text(stash / "active.txt").empty() ? user / "gamedata" / "dev_hdd0" / "home" / "00000001" / "savedata" : stash / roster_key("");
+    const std::wstring prefix = widen(save_title_id(install_dir) + "02");
+    std::error_code ec;
+    fs::path last;
+    fs::file_time_type when;
+    for (auto it = fs::directory_iterator(at, ec); it != fs::directory_iterator(); it.increment(ec)) {
+        const fs::path f = it->path() / "SYS-DATA";
+        if (it->path().filename().wstring().rfind(prefix, 0) != 0 || !fs::is_regular_file(f, ec)) continue;
+        const fs::file_time_type t = fs::last_write_time(f, ec);
+        if (last.empty() || t > when) { last = f; when = t; }
+    }
+    const int y = last.empty() ? 0 : roster_season(last);
+    return y > 0 ? y : 2015;
+}
+
+int active_roster_season(const std::wstring& install_dir)
+{
+    const fs::path inst = install_dir;
+    const std::string r = active_roster(install_dir);
+    std::error_code ec;
+    if (r.empty()) return own_roster_season(install_dir);
+    const fs::path at = r == kServerRoster ? inst / "data" / "season" : inst / "mods" / fs::path(widen(r)), file = at / "roster" / "SYS-DATA";
+    if (!fs::is_regular_file(file, ec)) return own_roster_season(install_dir);     // apply_roster takes that one, too
+    const int y = season_year(at.wstring());
+    return y ? y : std::max(0, roster_season(file));
+}
+
+std::string apply_roster(const std::wstring& install_dir, std::string* summary, const std::wstring& season)
 {
     const fs::path inst = install_dir, user = user_dir(inst);
     const fs::path save = user / "gamedata" / "dev_hdd0" / "home" / "00000001" / "savedata", stash = user / "rosters";
@@ -955,8 +1053,9 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary)
     const std::string title = save_title_id(install_dir);              // #346
     const std::wstring roster_prefix = widen(title + "02"), mod_save = widen(title + "0200");
 
-    std::string want = active_roster(install_dir);
-    const fs::path mod_roster = inst / "mods" / fs::path(widen(want)) / "roster";
+    std::string want = season.empty() ? active_roster(install_dir) : kSeasonRoster;
+    const fs::path mod_roster = (!season.empty() ? fs::path(season) : want == kServerRoster ? inst / "data" / "season" : inst / "mods" / fs::path(widen(want))) / "roster";
+    const std::string shown = season.empty() && want != kServerRoster ? want : "Legacy Connected";   // the save's name in the game
     if (!want.empty() && !fs::is_regular_file(mod_roster / "SYS-DATA", ec)) {
         if (summary) *summary = "roster of '" + want + "' not found, using your own";
         want.clear();
@@ -968,7 +1067,7 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary)
         if (want.empty()) return ensure_stock_roster(inst, save, title, summary);
         if (read_text(stash / "active-src.txt") == want_src) return "";
         fs::remove_all(save / mod_save, ec);
-        if (std::string e = build_roster_save(mod_roster, save, want, title); !e.empty()) return e;
+        if (std::string e = build_roster_save(mod_roster, save, shown, title); !e.empty()) return e;
         write_text(stash / "active-src.txt", want_src);
         if (summary) *summary = "roster '" + want + "' updated from the mod";
         return "";
@@ -995,7 +1094,7 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary)
         fs::remove_all(in, ec);
     } else if (!want.empty()) {
         if (fs::exists(in, ec)) fs::rename(in, fs::path(in.wstring() + L".old-" + std::to_wstring(GetTickCount64())), ec);
-        if (std::string e = build_roster_save(mod_roster, save, want, title); !e.empty()) return e;
+        if (std::string e = build_roster_save(mod_roster, save, shown, title); !e.empty()) return e;
     }
     write_text(stash / "active.txt", want);
     write_text(stash / "active-src.txt", want_src);
@@ -1009,6 +1108,7 @@ void run_install(const InstallConfig& cfg, InstallProgress& p)
     const fs::path inst = cfg.install_dir, data = inst / "data";
     const bool iso = is_iso(cfg.game_src);
     p.steps = iso ? 5 : 4;
+    p.anew = cfg.anew;
     try {
         std::string info, err = check_game_source(cfg.game_src, &info);
         if (err.empty()) err = check_update_source(cfg.update_src, nullptr);
@@ -1038,6 +1138,7 @@ void run_install(const InstallConfig& cfg, InstallProgress& p)
         fs::create_directories(inst / "logs", ec);
         step_settings(cfg, disc_root, p);
         std::string mods_summary;
+        if (cfg.anew) fs::remove(data / "hdd0" / "composed.txt", ec);   // its links may be to the old files
         if (std::string e = compose_hdd0(cfg.install_dir, &mods_summary); !e.empty()) throw std::runtime_error(e);
         p.add_log("Game update folder assembled: " + mods_summary);
         p.frac = 1;

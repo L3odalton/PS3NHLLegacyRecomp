@@ -39,13 +39,16 @@ struct InstallConfig {
     std::wstring game_src;      // .iso file, or a folder holding PS3_GAME
     std::wstring update_src;    // the 1.01 update: a .pkg file, or a folder holding USRDIR\EBOOT.BIN
     std::wstring eboot_elf;     // dev: an already decrypted 1.01 ELF instead of decrypting
+    bool anew = false;          // a repair: files already in place are written again
 };
 
 struct ModInfo {
     std::string name;   // folder name under mods\ (UTF-8)
     int files = 0;
+    int game_files = 0;    // [NHL-LC] without its roster's
     bool enabled = true;
     bool roster = false;   // has roster\SYS-DATA (#257)
+    int season = 0;        // [NHL-LC] the autumn year of its roster; USRDIR\season\season.txt goes before the file itself
 };
 // Mods in <install>\mods with their on/off state from nhl_settings.ini [mods], in
 // load order: [launcher] mod_order = names joined by '|' (no file name can hold one),
@@ -61,23 +64,39 @@ bool is_official_update_file(const std::string& rel, uint64_t size);
 // its place and on/off state; new mods are on, at the top of the load order (a pack's
 // variants above its main mod, so they win). Blocking;
 // frac gets 0..1, cancel stops it. "" or an error; summary says what was installed.
+// [NHL-LC] names: the mods it became, the main one last.
 std::string import_mod(const std::wstring& install_dir, const std::wstring& src, std::atomic<double>* frac,
-                       const std::atomic<bool>* cancel, std::string* summary);
+                       const std::atomic<bool>* cancel, std::string* summary, std::vector<std::string>* names = nullptr);
 // Rebuilds data\hdd0\game\BLUS31540 from data\update + the enabled mods (higher in the
 // load order wins). "" or an error; summary gets a one-line result.
-std::string compose_hdd0(const std::wstring& install_dir, std::string* summary);
+// [NHL-LC] season = a folder laid out like a mod: it alone goes on top of the update, the
+// player's mods stay out (online, where the server decides what is played). It need not exist.
+std::string compose_hdd0(const std::wstring& install_dir, std::string* summary, const std::wstring& season = L"");
 // Rosters (#257): a mod may carry roster\SYS-DATA (a roster save's data, as RPCS3 /
 // save tools export it). One roster source is active: [launcher] roster = mod name,
 // "" = the player's own saved rosters / the game's built-in one. apply_roster puts the
 // active source in the save slot the game auto-loads at boot; "" or an error.
 std::string active_roster(const std::wstring& install_dir);
 void set_active_roster(const std::wstring& install_dir, const std::string& mod);
-std::string apply_roster(const std::wstring& install_dir, std::string* summary);
+// [NHL-LC] The server's roster, played offline: [launcher] roster = kServerRoster. The season that
+// was last loaded (data\season) then lies under the player's mods, and its roster is a source of
+// its own, so that what is changed in it offline never gets into an online game.
+constexpr const char* kServerRoster = ":server";    // no mod's folder can have that name
+bool has_server_roster(const std::wstring& install_dir);
+int season_year(const std::wstring& mod_dir);       // the "year = 2026" of its USRDIR\season\season.txt, 0: none
+// The game knows the seasons 2021 to 2026 with 32 teams; a later one needs a season.txt.
+constexpr int kFirst32 = 2021, kLast32 = 2026;
+int own_roster_season(const std::wstring& install_dir);     // of the roster the player saved last, else the game's 2015
+int active_roster_season(const std::wstring& install_dir);  // of the one that is played offline
+// [NHL-LC] season: that folder's roster instead, as a source of its own (what the player had
+// comes back without it).
+std::string apply_roster(const std::wstring& install_dir, std::string* summary, const std::wstring& season = L"");
 
 struct InstallProgress {
     std::atomic<int> step{ 0 }, steps{ 1 };
     std::atomic<double> frac{ 0 };       // of the current step
     std::atomic<bool> done{ false }, failed{ false }, cancel{ false };
+    bool anew = false;                   // InstallConfig::anew, for the steps
     std::mutex m;
     std::string label, log;              // guarded by m
     void set_label(const std::string& s) { std::lock_guard<std::mutex> l(m); label = s; }

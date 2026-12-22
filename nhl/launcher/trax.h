@@ -32,5 +32,10 @@ struct TraxSong {
 // first kTraxMax are used).
 std::vector<TraxSong> trax_songs(const std::wstring& install_dir);
 
+// What a song calls itself: its tags, else its file name.
+void song_details(const std::wstring& path, std::string& artist, std::string& title);
+// Can the game play it? trax: as an EA Trax song, else in a playlist.
+bool is_song_file(const std::wstring& path, bool trax);
+
 // Builds (or removes, with no songs) data\trax. "" or an error; summary = one line.
 std::string build_trax(const std::wstring& install_dir, std::string* summary);

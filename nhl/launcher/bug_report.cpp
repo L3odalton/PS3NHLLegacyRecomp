@@ -1,5 +1,6 @@
 // Bug-report zip (see bug_report.h). Layout inside the zip:
 //   report.txt                  the player's note, date, PC (CPU, GPU, Windows), enabled mods, exe info
+//   note.txt, version.txt       the note and the program's version alone, for the server
 //   nhl_settings.ini
 //   logs\game_<ts>.err/out.log  the last two sessions (the newest is the one that went wrong)
 //   captures\frame_NN\...       F9 captures from the newest session: manifest + backbuffer for
@@ -14,7 +15,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <initializer_list>
+#include <sstream>
 #include <vector>
 
 #include "installer.h"
@@ -74,6 +77,36 @@ std::string bmp_to_jpeg(const fs::path& src)
     }
     for (IUnknown* u : std::initializer_list<IUnknown*>{ props, fe, enc, mem, conv, frame, dec, f })
         if (u) u->Release();
+    return out;
+}
+
+constexpr const char* kUnknown = "?";    // online, but the log does not say where
+
+// The server a game was played on, "" offline. log: its .err.log.
+std::string server_of_game(const fs::path& log)
+{
+    std::wstring n = log.wstring();
+    std::ifstream f(fs::path(n.substr(0, n.size() - 8) + L".launcher.log"));
+    std::string at;
+    for (std::string l; std::getline(f, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (l.rfind("server: ", 0) == 0) return l.substr(8);
+        if (l.rfind("online: ", 0) == 0) at = kUnknown;
+    }
+    return at;
+}
+
+// nhl_settings.ini without the servers the player uses and the places of their own files.
+std::string settings_for_server(const fs::path& ini)
+{
+    std::ifstream f(ini, std::ios::binary);
+    std::string out;
+    bool in = false;
+    for (std::string l; std::getline(f, l);) {
+        if (!l.empty() && l[0] == '[') in = _strnicmp(l.c_str(), "[online]", 8) == 0;
+        if (l.rfind("game_source", 0) == 0 || l.rfind("update_source", 0) == 0) continue;
+        if (!in || l[0] == '[') out += l + "\n";
+    }
     return out;
 }
 
@@ -177,9 +210,30 @@ struct Zip {
     }
 };
 
+// The games' logs, newest first.
+std::vector<std::pair<ULONGLONG, fs::path>> game_logs(const fs::path& logs)
+{
+    std::vector<std::pair<ULONGLONG, fs::path>> sessions;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(logs, ec)) {
+        const std::wstring n = e.path().filename().wstring();
+        if (n.rfind(L"game_", 0) == 0 && n.size() > 8 && n.substr(n.size() - 8) == L".err.log")
+            sessions.push_back({ file_time(e.path(), true), e.path() });
+    }
+    std::sort(sessions.begin(), sessions.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    return sessions;
+}
+
 }  // namespace
 
-std::string make_bug_report(const std::wstring& install_dir, const std::string& note, std::wstring* zip_out)
+std::string last_game_server(const std::wstring& install_dir)
+{
+    const auto all = game_logs(fs::path(install_dir) / "logs");
+    const std::string s = all.empty() ? "" : server_of_game(all[0].second);
+    return s == kUnknown ? "" : s;
+}
+
+std::string make_bug_report(const std::wstring& install_dir, const std::string& note, std::wstring* zip_out, const std::string& server)
 {
     // WIC (bmp_to_jpeg) needs COM on this thread; the launcher calls this from a worker
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -188,15 +242,17 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
     std::error_code ec;
     fs::create_directories(logs, ec);
 
-    // game sessions, newest first
+    const auto all = game_logs(logs);
     std::vector<std::pair<ULONGLONG, fs::path>> sessions;
-    for (const auto& e : fs::directory_iterator(logs, ec)) {
-        const std::wstring n = e.path().filename().wstring();
-        if (n.rfind(L"game_", 0) == 0 && n.size() > 8 && n.substr(n.size() - 8) == L".err.log")
-            sessions.push_back({ file_time(e.path(), true), e.path() });
+    ULONGLONG until = ~0ull;                // when the game after the newest one in the report began
+    const bool offline = !all.empty() && server_of_game(all[0].second).empty();
+    for (const auto& s : all) {
+        const std::string at = server.empty() ? "" : server_of_game(s.second);
+        if (server.empty() || at == server || (at.empty() && offline)) sessions.push_back(s);
+        else if (sessions.empty()) until = s.first;
+        if (sessions.size() == kLogSessions) break;
     }
-    std::sort(sessions.begin(), sessions.end(), [](auto& a, auto& b) { return a.first > b.first; });
-    if (sessions.empty()) return "No game logs yet. Play once, then create the report.";
+    if (sessions.empty() && note.empty()) return "No game logs yet. Play once, then create the report.";
 
     SYSTEMTIME st;
     GetLocalTime(&st);
@@ -214,7 +270,7 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
         snprintf(b, sizeof b, "%04u-%02u-%02u %02u:%02u\n\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
         r += b;
         r += "What happened (player's words):\n" + (note.empty() ? std::string("(nothing written)") : note) + "\n\n";
-        r += "Session: " + narrow(sessions[0].second.filename().wstring()) + "\n";
+        if (!sessions.empty()) r += "Session: " + narrow(sessions[0].second.filename().wstring()) + "\n";
         r += "CPU: " + reg_string(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString") + "\n";
         r += "GPU: " + gpu_names() + "\n";
         r += "Windows: " + windows_version() + "\n";
@@ -228,24 +284,28 @@ std::string make_bug_report(const std::wstring& install_dir, const std::string& 
         r += nm ? "\n" : " none\n";
         zip.add_text("report.txt", r);
     }
-    zip.add_file("nhl_settings.ini", install / "nhl_settings.ini", MZ_DEFAULT_LEVEL);
+    zip.add_text("note.txt", note);
+    zip.add_file("version.txt", install / "version.txt", MZ_DEFAULT_LEVEL);
+    if (server.empty()) zip.add_file("nhl_settings.ini", install / "nhl_settings.ini", MZ_DEFAULT_LEVEL);
+    else zip.add_text("nhl_settings.ini", settings_for_server(install / "nhl_settings.ini"));
 
-    for (int i = 0; i < (int)sessions.size() && i < kLogSessions; i++) {
+    for (int i = 0; i < (int)sessions.size(); i++) {
         const fs::path err = sessions[i].second;
         std::wstring base = err.filename().wstring();
         base = base.substr(0, base.size() - 8);   // drop ".err.log"
         zip.add_file("logs/" + narrow(base) + ".err.log", err, MZ_DEFAULT_LEVEL);
-        zip.add_file("logs/" + narrow(base) + ".out.log", logs / (base + L".out.log"), MZ_DEFAULT_LEVEL);
+        for (const wchar_t* part : { L".out.log", L".launcher.log", L".lcconnect.log" })
+            zip.add_file("logs/" + narrow(base + part), logs / (base + part), MZ_DEFAULT_LEVEL);
     }
 
     // F9 captures written during the newest session (frame numbers restart each session,
     // so the folder's time tells which session it belongs to)
     std::vector<std::pair<ULONGLONG, fs::path>> frames;
-    const ULONGLONG since = sessions[0].first;
+    const ULONGLONG since = sessions.empty() ? ~0ull : sessions[0].first;
     for (const auto& e : fs::directory_iterator(caps, ec))
         if (e.is_directory(ec) && e.path().filename().wstring().rfind(L"frame_", 0) == 0) {
             const ULONGLONG t = file_time(e.path() / L"manifest.txt", false);
-            if (t >= since) frames.push_back({ t, e.path() });
+            if (t >= since && t < until) frames.push_back({ t, e.path() });
         }
     std::sort(frames.begin(), frames.end(), [](auto& a, auto& b) { return a.first > b.first; });
     for (int i = 0; i < (int)frames.size() && i < kMaxCaptures; i++) {

@@ -42,6 +42,11 @@ bool is_audio_pack(const std::wstring& path);
 // kept) and writes its Custom Audio table into the profile (backup in
 // user\audio backups). Without a profile yet, the table waits in user\ and
 // apply_pending_audio puts it in at the next PLAY. Game must not be running.
-std::string import_audio_pack(const std::wstring& install_dir, const std::wstring& pack, std::string* summary);
+// Without with_table the player's own choices stay.
+std::string import_audio_pack(const std::wstring& install_dir, const std::wstring& pack, std::string* summary, bool with_table = true);
+bool audio_pack_has_choices(const std::wstring& pack);
+// Renames music\<from>. The Custom Audio choices name songs by their path, so they are
+// changed along, in the profile and in a table that still waits. "" or an error.
+std::string rename_playlist(const std::wstring& install_dir, const std::wstring& from, const std::wstring& to);
 // At PLAY: a waiting table goes into the profile once there is one. "" or an error.
 std::string apply_pending_audio(const std::wstring& install_dir, std::string* summary);

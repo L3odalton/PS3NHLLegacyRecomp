@@ -1939,6 +1939,7 @@ extern "C" int nhl_skip_intro(void);       /* nhl_hle.cpp, #297 */
 extern "C" void nhl_roster_boot(void);     /* nhl_roster.cpp, #328 */
 extern "C" void nhl_t32_boot(void);        /* nhl_t32.cpp, #329 */
 extern "C" int nhl_t32_convert_file(const char* in_path, const char* out_path, int year, unsigned calendar_rows);   /* nhl_t32_roster.cpp */
+extern "C" int nhl_t32_season_file(const char* path);   /* the same: the season file's year, 0 = not used */
 extern "C" void nhl_stock_names_boot(void); /* nhl_t32.cpp, #331 */
 extern "C" void nhl_online_boot(void);       /* nhl_online.cpp */
 extern "C" void nhl_more_leagues_boot(void); /* nhl_t32.cpp, #332 */
@@ -1957,8 +1958,12 @@ int main(int argc, char** argv)
     const char* config = NULL;
     /* [NHL-LC] --convert-roster IN OUT YEAR: write the 32-team roster the game would load from the roster
      * file IN for the season starting in YEAR, without starting the game (the league server takes its
-     * master data from such a file). Exit code 0 = written. */
-    if (argc == 5 && !strcmp(argv[1], "--convert-roster")) {
+     * master data from such a file). A season file (nhl_t32_roster.cpp) can follow. Exit code 0 = written. */
+    if ((argc == 5 || argc == 6) && !strcmp(argv[1], "--convert-roster")) {
+        if (argc == 6 && nhl_t32_season_file(argv[5]) != atoi(argv[4])) {
+            printf("season file not used: %s\n", argv[5]);
+            return 1;
+        }
         const int ok = nhl_t32_convert_file(argv[2], argv[3], atoi(argv[4]), 1345);
         printf(ok ? "roster written: %s\n" : "roster not converted: %s\n", ok ? argv[3] : argv[2]);
         return ok ? 0 : 1;

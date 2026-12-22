@@ -785,6 +785,28 @@ static void fxc_put(unsigned long long k1, unsigned long long k2, u32 kind, u32 
     e->k1 = k1; e->k2 = k2; e->kind = kind; e->len = len; e->b = b; b->lpVtbl->AddRef(b);
     s_fxc_n++;
 }
+/* The good records of one file into the table; returns where they end. */
+static long fxc_read(FILE* f, int* nload, int* nbad)
+{
+    long good_end = 0;
+    if (f) {
+        for (;;) {
+            u32 hdr[3]; unsigned long long k[2]; u32 tail[3];
+            if (fread(hdr, 4, 2, f) != 2 || hdr[0] != FXC_REC_MAGIC) break;
+            if (fread(k, 8, 2, f) != 2 || fread(tail, 4, 3, f) != 3) break;
+            if (tail[1] == 0 || tail[1] > (16u << 20)) break;
+            ID3DBlob* b = NULL;
+            if (FAILED(D3DCreateBlob(tail[1], &b)) || !b) break;
+            if (fread(b->lpVtbl->GetBufferPointer(b), 1, tail[1], f) != tail[1]) { b->lpVtbl->Release(b); break; }
+            if (fxc_fnv32((const u8*)b->lpVtbl->GetBufferPointer(b), tail[1]) != tail[2]) { (*nbad)++; b->lpVtbl->Release(b); break; }
+            fxc_put(k[0], k[1], hdr[1], tail[0], b);
+            b->lpVtbl->Release(b);   /* the table holds its own reference */
+            (*nload)++; good_end = ftell(f);
+        }
+        fclose(f);
+    }
+    return good_end;
+}
 static void fxc_load(void)
 {
     const char* on = getenv("SHADER_CACHE");
@@ -797,24 +819,14 @@ static void fxc_load(void)
     /* #370 (NHL 15 #367): Microsoft's compiler under Wine keeps its own file: the keys are HLSL
      * text, and a Deck's old fxc_cache.bin holds vkd3d-shader output for the same keys. */
     char path[MAX_PATH]; snprintf(path, sizeof path, "%s/%s", dir, rsx_d3dc_ms_under_wine() ? "fxc_cache_ms.bin" : "fxc_cache.bin");
-    long good_end = 0; int nload = 0, nbad = 0;
-    FILE* f = fopen(path, "rb");
-    if (f) {
-        for (;;) {
-            u32 hdr[3]; unsigned long long k[2]; u32 tail[3];
-            if (fread(hdr, 4, 2, f) != 2 || hdr[0] != FXC_REC_MAGIC) break;
-            if (fread(k, 8, 2, f) != 2 || fread(tail, 4, 3, f) != 3) break;
-            if (tail[1] == 0 || tail[1] > (16u << 20)) break;
-            ID3DBlob* b = NULL;
-            if (FAILED(D3DCreateBlob(tail[1], &b)) || !b) break;
-            if (fread(b->lpVtbl->GetBufferPointer(b), 1, tail[1], f) != tail[1]) { b->lpVtbl->Release(b); break; }
-            if (fxc_fnv32((const u8*)b->lpVtbl->GetBufferPointer(b), tail[1]) != tail[2]) { nbad++; b->lpVtbl->Release(b); break; }
-            fxc_put(k[0], k[1], hdr[1], tail[0], b);
-            b->lpVtbl->Release(b);   /* the table holds its own reference */
-            nload++; good_end = ftell(f);
-        }
-        fclose(f);
-    }
+    int nload = 0, nbad = 0, nship = 0;
+    /* The compiled shaders that came with the program, beside it: only read. What is not in
+     * there goes to the player's own file as ever. */
+    wchar_t ship[MAX_PATH + 16]; const DWORD sn = GetModuleFileNameW(NULL, ship, MAX_PATH);
+    wchar_t* slash = sn && sn < MAX_PATH ? wcsrchr(ship, L'\\') : NULL;
+    if (slash) { wcscpy(slash + 1, L"shaders.bin"); fxc_read(_wfopen(ship, L"rb"), &nship, &nbad); }
+    const long good_end = fxc_read(fopen(path, "rb"), &nload, &nbad);
+    FILE* f;
     /* Reopen for append, cutting any torn tail so new records follow good ones. */
     f = fopen(path, "r+b"); if (!f) f = fopen(path, "w+b");
     if (f) {
@@ -822,7 +834,7 @@ static void fxc_load(void)
         fseek(f, good_end, SEEK_SET);
         s_fxc_file = f;
     }
-    fprintf(stderr, "[SHADERCACHE] %s: %d compiled shaders loaded%s%s%c", path, nload,
+    fprintf(stderr, "[SHADERCACHE] %d compiled shaders came with the program; %s: %d loaded%s%s%c", nship, path, nload,
             nbad ? " (stopped at a corrupt record)" : "", s_fxc_file ? "" : " -- cannot write, read-only", 10);
     s_fxc_state = 1;
 }
@@ -1415,7 +1427,13 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         InterlockedExchange(&s_sc_resize, 1);
         break;
     case WM_SETCURSOR:   /* [#163] no cursor over the fullscreen picture */
-        if (s_fs && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }
+        if (s_fs && LOWORD(lp) == HTCLIENT) {   /* but one to answer "Quit the game?" with */
+            SetCursor(rsx_win32_close_asking() ? LoadCursorA(NULL, (LPCSTR)IDC_ARROW) : NULL);
+            return TRUE;
+        }
+        break;
+    case WM_MOUSEACTIVATE:
+        if (rsx_win32_close_click()) return MA_NOACTIVATEANDEAT;
         break;
     case WM_HOTKEY:   /* [#120] CAP_GLOBAL_F9=1: F9 works without window focus */
         if (wp == 0x4E48) InterlockedExchange(&s_cap_hot_req, cap_hot_n());

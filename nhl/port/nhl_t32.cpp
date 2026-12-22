@@ -47,6 +47,7 @@ extern "C" int nhl_t32_on = 0;
  * converter moves the game's years 2010 .. 2015+k-1, so a Be a GM / Be a Pro career keeps real
  * dates for k-1 seasons (2021-22: 5, 2026-27: 10, as Puck Peak's). */
 extern "C" int nhl_t32_k = 11;
+extern "C" int nhl_t32_own_k = 11;   /* [NHL-LC] the player's own season (mod or setting); _k follows the league on screen (nhl_groups.cpp) */
 
 extern "C" {
 extern int (*ps3_fs_guest_override)(const char* guest, char* out, size_t cap);
@@ -66,6 +67,7 @@ int nhl_t32_fit_db(const uint8_t* in, size_t n, nhl_db_depth_fn depth, void* use
 /* [#330] nhl_t32_roster.cpp / nhl_roster.cpp */
 bool t32_league_calendars(std::vector<uint8_t>& db, uint32_t& dbsize, std::string& err);
 int t32_convert(std::vector<uint8_t>& db, uint32_t& dbsize);
+int t32_season_file(const char* path, std::string& err);                           /* [NHL-LC] nhl_t32_roster.cpp */
 extern int (*nhl_roster_save32)(std::vector<uint8_t>& db, uint32_t dbsize);        /* #355, nhl_roster.cpp */
 int t32_save(std::vector<uint8_t>& db, uint32_t dbsize);                           /* #355, nhl_t32_roster.cpp */
 void nhlr_fix_crcs(std::vector<uint8_t>& db, uint32_t dbsize);
@@ -400,8 +402,15 @@ int nhl_league_save_widen(std::vector<uint8_t>& db, uint32_t dbsize, int* widene
 /* Boot (before the game runs): 32 teams on when [game] team32 / NHL_TEAM32 says so. */
 extern "C" void nhl_t32_boot(void)
 {
+    /* [NHL-LC] A mod that brings its season (USRDIR/season/season.txt) is made for 32 teams and that year:
+     * it goes before the two settings. */
+    char season[1200];
+    std::string why;
+    ps3_fs_translate("/dev_hdd0/game/BLUS31540/USRDIR/season/season.txt", season, sizeof season);
+    const int mod_year = t32_season_file(season, why);
+    if (!why.empty()) printf("[boot] 32 teams: %s not used: %s\n", season, why.c_str());
     const char* e = getenv("NHL_TEAM32");
-    if (!e || *e != '1') return;
+    if (!mod_year && (!e || *e != '1')) return;
     for (const auto& w : kData) {
         if (t32::be32(vm_base + w[0]) != w[1]) {
             printf("[boot] 32 teams: word at 0x%08X is 0x%X, not the 1.01 game's 0x%X -- left off\n", w[0], t32::be32(vm_base + w[0]), w[1]);
@@ -415,11 +424,15 @@ extern "C" void nhl_t32_boot(void)
         extern void nhl_art_alias(uint32_t art, uint32_t src);   /* nhl_roster.cpp */
         nhl_art_alias((uint32_t)nhl_t32_star_art[0], 30); nhl_art_alias((uint32_t)nhl_t32_star_art[1], 31);
     }
-    if (const char* s = getenv("NHL_T32_SEASON")) {
+    if (mod_year) {
+        nhl_t32_k = mod_year - 2015;
+        printf("[boot] 32 teams: the season comes from the mod's season.txt\n");
+    } else if (const char* s = getenv("NHL_T32_SEASON")) {
         const int y = atoi(s);
         if (y >= 2021 && y <= 2026) nhl_t32_k = y - 2015;
         else printf("[boot] 32 teams: season %s not offered (2021-2026), using 2026-27\n", s);
     }
+    nhl_t32_own_k = nhl_t32_k;
     nhl_t32_on = 1;
     nhl_roster_convert = t32_convert;   /* [#330] the player's rosters become 32-team rosters as they load */
     nhl_roster_save32 = t32_save;       /* [#355] 30-team rosters saved back with 5-bit rights */

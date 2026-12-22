@@ -39,7 +39,7 @@
 #include "nhl_t32_sched.inc"
 
 extern "C" int nhl_t32_on;
-extern "C" int nhl_t32_k;
+extern "C" int nhl_t32_k, nhl_t32_own_k;   /* the league on screen; the player's own files */
 /* The roster's Coachella Valley / Henderson slots (farm keys 62 / 63); Puck Peak's 234 / 235. */
 extern "C" int nhl_t32_farm[2] = { 234, 235 };
 
@@ -73,8 +73,15 @@ const Cap kCaps[] = {
     { 2028, 94350000u, 127500000u,  950000u, 1125000u },
     { 2029, 94350000u, 127500000u, 1000000u, 1175000u },
 };
+/* [NHL-LC] The season a mod brings (USRDIR/season/season.txt, t32_season_file below); year 0 = none. It goes
+ * before the built-in tables, so a new season needs no new build. */
+struct FileSeason { int year = 0; std::vector<uint32_t> nhl, ahl; std::vector<Cap> caps; T32Season nhl_season{}, ahl_season{}; };
+FileSeason g_file;
+
 const Cap& cap_of(int year)
 {
+    if (!g_file.caps.empty() && year >= g_file.caps[0].year)      /* a roster's own, earlier year: the table below */
+        return g_file.caps[std::min(year - g_file.caps[0].year, (int)g_file.caps.size() - 1)];
     const int n = (int)(sizeof kCaps / sizeof kCaps[0]);
     return kCaps[std::min(std::max(year - kCaps[0].year, 0), n - 1)];
 }
@@ -166,7 +173,16 @@ struct Row { int m, d, home, away; };   /* month 0 = January, day 0-based */
 
 const T32Season* season_of(int year)
 {
+    if (g_file.year == year) return &g_file.nhl_season;
     for (const T32Season& s : kT32Seasons) if (s.year == year) return &s;
+    return nullptr;
+}
+
+/* The AHL season of a year; nullptr = none, ahl_rows makes one up. */
+const T32Season* ahl_season_of(int year)
+{
+    if (g_file.year == year) return g_file.ahl.empty() ? nullptr : &g_file.ahl_season;
+    for (const T32Season& s : kT32AhlSeasons) if (s.year == year) return &s;
     return nullptr;
 }
 
@@ -234,10 +250,9 @@ std::vector<Row> future_rows(const std::vector<Row>& rows)
 std::vector<Row> ahl_rows(int year)
 {
     std::vector<Row> out;
-    for (const T32Season& a : kT32AhlSeasons) {
-        if (a.year != year) continue;
-        for (unsigned i = 0; i < a.count; i++) {
-            const uint32_t w = a.games[i];
+    if (const T32Season* a = ahl_season_of(year)) {
+        for (unsigned i = 0; i < a->count; i++) {
+            const uint32_t w = a->games[i];
             out.push_back(Row{ (int)(w >> 15 & 15), (int)(w >> 10 & 31), (int)(w >> 5 & 31), (int)(w & 31) });
         }
         return out;
@@ -338,6 +353,52 @@ int roster_year_k(Tab& P)
 }  // namespace t32r
 using namespace t32r;
 
+/* [NHL-LC] Reads a season file (the league server writes it into the season's mod):
+ *   year = 2026                                      the autumn year
+ *   cap = 2026 76900000 104000000 850000 1025000     season, floor, cap, lowest and highest rookie salary
+ *   nhl = 10 7 5 12                                  a game: month, day, home, away (slots 0-31)
+ *   ahl = 10 9 0 31                                  the same for the farm league (places 0-31)
+ * ';' starts a comment; the cap lines are consecutive seasons from the first on. Returns the year; 0 = no
+ * such file, or one that is not used (err says why). */
+int t32_season_file(const char* path, std::string& err)
+{
+    err.clear();
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    FileSeason s;
+    char line[256];
+    int no = 0;
+    while (err.empty() && fgets(line, sizeof line, f)) {
+        no++;
+        if (char* c = strchr(line, ';')) *c = 0;
+        char key[8] = "";
+        long v[5] = {};
+        const int n = sscanf(line, " %7[a-z] = %ld %ld %ld %ld %ld", key, &v[0], &v[1], &v[2], &v[3], &v[4]) - 1;
+        if (n < 0) continue;       /* empty or a comment */
+        const std::string k = key;
+        if (k == "year" && n == 1) s.year = (int)v[0];
+        else if (k == "cap" && n == 5 && (s.caps.empty() || v[0] == s.caps.back().year + 1))
+            s.caps.push_back(Cap{ (int)v[0], (unsigned)v[1], (unsigned)v[2], (unsigned)v[3], (unsigned)v[4] });
+        else if ((k == "nhl" || k == "ahl") && n == 4 && v[0] >= 1 && v[0] <= 12 && v[1] >= 1 && v[1] <= 31
+                 && v[2] >= 0 && v[2] < 32 && v[3] >= 0 && v[3] < 32 && v[2] != v[3])
+            (k == "nhl" ? s.nhl : s.ahl).push_back((uint32_t)((v[0] - 1) << 15 | (v[1] - 1) << 10 | v[2] << 5 | v[3]));
+        else err = "line " + std::to_string(no) + " is not understood";
+    }
+    fclose(f);
+    if (err.empty() && (s.year < 2016 || s.year > 2078)) err = "no usable year";   /* birth years are 7 bits from 1907 */
+    if (err.empty() && (s.nhl.empty() || s.nhl.size() > 1344 || s.ahl.size() > 1180)) err = "too few or too many games";
+    if (!err.empty()) return 0;
+    for (std::vector<uint32_t>* g : { &s.nhl, &s.ahl })      /* date order, August first */
+        std::stable_sort(g->begin(), g->end(), [](uint32_t a, uint32_t b) {
+            auto day = [](uint32_t w) { return (((w >> 15 & 15) + 5) % 12) << 5 | (w >> 10 & 31); };
+            return day(a) < day(b);
+        });
+    g_file = std::move(s);
+    g_file.nhl_season = T32Season{ g_file.year, g_file.nhl.data(), (unsigned)g_file.nhl.size() };
+    g_file.ahl_season = T32Season{ g_file.year, g_file.ahl.data(), (unsigned)g_file.ahl.size() };
+    return g_file.year;
+}
+
 /* The chosen season's floor / cap (rows 0 / 1) and lowest / highest rookie salary (rows 3 / 4) for the
  * game's season number `season` (0 = the first), in dollars: the patched 0x4A8C00 (Puck Peak stage X). */
 extern "C" unsigned nhl_t32_cap(int row, int season)
@@ -352,8 +413,8 @@ bool t32_league_calendars(std::vector<uint8_t>& db, uint32_t& dbsize, std::strin
 {
     std::vector<Row> rows;
     int star = 0, star_day = 0;
-    if (!season_rows(2015 + nhl_t32_k, rows, star, star_day)) { err = "no schedule for the season"; return false; }
-    const std::vector<Row> fut = future_rows(rows), ahl = ahl_rows(2015 + nhl_t32_k);
+    if (!season_rows(2015 + nhl_t32_own_k, rows, star, star_day)) { err = "no schedule for the season"; return false; }
+    const std::vector<Row> fut = future_rows(rows), ahl = ahl_rows(2015 + nhl_t32_own_k);
     Tab A;
     if (A.open(db, "AJKN") && A.cap() < ahl.size() && !nhlr_resize(db, dbsize, "AJKN", 1180, 0)) { err = nhl_roster_last_error; return false; }
     Tab B;
@@ -465,7 +526,7 @@ static int t32_relocate_clubs(std::vector<uint8_t>& db, const std::vector<std::v
 int t32_convert(std::vector<uint8_t>& db_in, uint32_t& dbsize_in)
 {
     if (!nhl_t32_on) return 0;
-    const int k = nhl_t32_k, year = 2015 + k;
+    const int k = nhl_t32_own_k, year = 2015 + k;
     std::vector<std::vector<uint32_t>> on_team;
     int cv = -1, hn = -1;
     {
@@ -709,6 +770,14 @@ int nhl_stock_names_convert(std::vector<uint8_t>& db, uint32_t& /*dbsize*/)
     return renamed > 0;
 }
 
+extern "C" int nhl_t32_season_file(const char* path)
+{
+    std::string err;
+    const int year = t32_season_file(path, err);
+    if (!err.empty()) fprintf(stderr, "%s\n", err.c_str());
+    return year;
+}
+
 extern "C" int nhl_t32_convert_file(const char* in_path, const char* out_path, int year, unsigned calendar_rows)
 {
     FILE* f = fopen(in_path, "rb");
@@ -720,7 +789,7 @@ extern "C" int nhl_t32_convert_file(const char* in_path, const char* out_path, i
     std::vector<uint8_t> db; uint32_t dbsize = 0;
     if (!rd || !nhlr_unpack(in.data(), in.size(), db, dbsize)) { fprintf(stderr, "unpack: %s\n", nhl_roster_last_error); return 0; }
     for (const char* t : { "ihmS", "byED" }) nhlr_resize(db, dbsize, t, calendar_rows, 0xDB);
-    nhl_t32_on = 1; nhl_t32_k = year - 2015;
+    nhl_t32_on = 1; nhl_t32_k = nhl_t32_own_k = year - 2015;
     if (t32_convert(db, dbsize) <= 0) return 0;
     uint8_t* o = nullptr; size_t on = 0;
     if (!nhlr_pack(in.data(), db, dbsize, &o, &on)) { fprintf(stderr, "pack: %s\n", nhl_roster_last_error); return 0; }

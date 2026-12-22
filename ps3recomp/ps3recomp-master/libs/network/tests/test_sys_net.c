@@ -107,11 +107,36 @@ static void put_sockaddr(uint32_t ea, uint32_t ip_be, uint16_t port)
     vm_write32(ea + 4, ip_be);
 }
 
-int main(void)
+/* `test_sys_net loopback`, with PS3_NET_REDIRECT=127.0.0.1: a title that binds every
+ * address gets loopback on the host, and still reads back the address it asked for. */
+static int loopback_only(void)
+{
+    struct sockaddr_in h;
+    socklen_t n = sizeof(h);
+    int32_t s = C3("socket", SYS_NET_AF_INET, SYS_NET_SOCK_DGRAM, 0);
+    put_sockaddr(ADDR_A, 0, 0);
+    assert(C3("bind", s, ADDR_A, 16) == 0);
+    assert(getsockname(s_sockets[s].host_fd, (struct sockaddr*)&h, &n) == 0);
+    assert(ntohl(h.sin_addr.s_addr) == 0x7F000001u);
+    assert(C3("getsockname", s, ADDR_B, LEN) == 0);
+    assert(vm_read32(ADDR_B + 4) == 0 && vm_read16(ADDR_B + 2) == ntohs(h.sin_port));
+
+    int32_t t = C3("socket", SYS_NET_AF_INET, SYS_NET_SOCK_DGRAM, 0);
+    put_sockaddr(ADDR_A, 0x7F000001u, ntohs(h.sin_port));
+    memcpy(vm_base + BUF, "hello", 5);
+    assert(call("sendto", t, BUF, 5, 0, ADDR_A, 16) == 5);
+    assert(call("recvfrom", s, BUF, 64, 0, ADDR_B, LEN) == 5);
+    printf("test_sys_net loopback: OK\n");
+    return 0;
+}
+
+int main(int argc, char** argv)
 {
     vm_base = (uint8_t*)calloc(1, 1u << 20);
     ps3_net_host_register(bump_alloc);
     assert(s_reg[0].nid == 0x9C056962u);   /* "socket", as nid_database.py has it */
+
+    if (argc > 1 && !strcmp(argv[1], "loopback")) return loopback_only();
 
     const uint32_t LOOP = 0x7F000001u;
 

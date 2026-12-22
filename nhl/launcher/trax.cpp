@@ -612,10 +612,21 @@ std::vector<TraxSong> trax_songs(const std::wstring& install_dir)
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
         if (it->is_regular_file(ec) && is_song(it->path())) out.push_back({ it->path().wstring(), "", "" });
     std::sort(out.begin(), out.end(), [](const TraxSong& a, const TraxSong& b) { return _wcsicmp(a.path.c_str(), b.path.c_str()) < 0; });
+    for (TraxSong& s : out) song_details(s.path, s.artist, s.title);
+    return out;
+}
+
+void song_details(const std::wstring& path, std::string& artist, std::string& title)
+{
     static thread_local bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));   // property store
     (void)com;
-    for (TraxSong& s : out) song_meta(s.path, s.artist, s.title);
-    return out;
+    song_meta(path, artist, title);
+}
+
+bool is_song_file(const std::wstring& path, bool trax)
+{
+    const fs::path p(path);
+    return is_song(p) && (trax || _wcsicmp(p.extension().c_str(), L".ogg") != 0);
 }
 
 // The bank, in full (vanilla and the user's mod alike, 239 sounds):

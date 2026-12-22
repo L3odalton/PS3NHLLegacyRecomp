@@ -181,3 +181,42 @@ std::string stock_roster_save(const std::vector<fs::path>& nhlng_bigs, std::vect
     put32(&out[0x10], (uint32_t)mz_crc32(MZ_CRC32_INIT, &out[0x1C], out.size() - 0x1C));
     return "";
 }
+
+int roster_season(const fs::path& sys_data)
+{
+    std::vector<uint8_t> f;
+    if (FILE* in = _wfopen(sys_data.c_str(), L"rb")) {
+        uint8_t b[65536];
+        for (size_t n; f.size() < (32u << 20) && (n = fread(b, 1, sizeof b, in)) > 0;) f.insert(f.end(), b, b + n);
+        fclose(in);
+    }
+    Db db;
+    if (f.size() < 0x100 || !inflate_all(&f[0x30], f.size() - 0x30, db.d, 8u << 20) || !parse_db(db)) return 0;
+    const Table* t = db.find("cPbu");               // the players
+    if (!t || !db.find("ttOk")) return 0;           // the teams: a league's save has neither
+    struct Field { uint32_t off = 0, bits = 0; };
+    auto field = [&](const char* name) {
+        for (uint32_t i = 0; i < t->nf; i++) {
+            const uint8_t* p = &db.d[t->start + 0x28 + i * 16];
+            if (!memcmp(p + 8, name, 4) && be32(p + 12) <= 32 && be32(p + 4) + be32(p + 12) <= t->recb * 8) return Field{ be32(p + 4), be32(p + 12) };
+        }
+        return Field{};
+    };
+    const Field year = field("WzKY"), round = field("Ujcc"), rights = field("WBbd");
+    if (!year.bits || !round.bits) return -1;
+    auto get = [&](uint32_t row, Field x) {
+        const uint8_t* p = &db.d[t->rows_at + (size_t)row * t->recb];
+        uint32_t v = 0;
+        for (uint32_t i = x.off; i < x.off + x.bits; i++) v = v << 1 | (p[i >> 3] >> (7 - (i & 7)) & 1);
+        return v;
+    };
+    std::map<uint32_t, int> drafted;                // coming drafts have players, too, but no rounds
+    for (uint32_t r = 0; r < t->cnt; r++) {
+        const uint32_t n = get(r, round), y = get(r, year);
+        if (n >= 1 && n <= 7 && y >= 100 && y < 200) drafted[y]++;
+    }
+    int last = 0;
+    for (const auto& [y, n] : drafted) if (n >= 20) last = 1900 + (int)y;
+    if (!last) return -1;
+    return rights.bits >= 6 ? std::max(last, 2021) : last;
+}

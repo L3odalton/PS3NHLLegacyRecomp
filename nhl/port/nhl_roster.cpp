@@ -3079,6 +3079,69 @@ static int hook_transform(const unsigned char* in, size_t n, int writing, unsign
     return 1;
 }
 
+/* [NHL-LC] The server's roster (nhl_roster_update.cpp). `img` is a database image as the game saves it from
+ * memory; every table of it is replaced by that of roster file `f`, converted as if the game loaded the file. The
+ * image keeps its size and its tables their place. 1 = done. */
+int nhl_roster_into_group(const uint8_t* f, size_t n, std::vector<uint8_t>& img)
+{
+    static std::string why;
+    std::vector<uint8_t> db; uint32_t dbsize = 0;
+    unsigned char* o = nullptr; size_t on = 0;
+    if (!nhl_roster_is_roster(f, n)) { nhl_roster_last_error = "the file is no roster"; return 0; }
+    const int changed = hook_transform(f, n, 0, &o, &on);
+    const int read = roster_db(changed ? o : f, changed ? on : n, db, dbsize);
+    free(o);
+    if (!read) return 0;
+    Layout I, D;
+    if (img.size() < 0x20 || img[0] != 'D' || img[1] != 'B' || be32(&img[8]) > img.size()) { nhl_roster_last_error = "the game's image is no database"; return 0; }
+    const uint32_t isize = be32(&img[8]);
+    if (!db_layout(img, isize, I)) return 0;
+    for (uint32_t t = 0; t < I.ntab; t++) {
+        const std::string name((const char*)&img[I.tabs[t].idx_pos], 4);
+        const uint32_t h = I.tabs[t].start;
+        const unsigned cap = be16(&img[h + 0x14]);
+        if (!db_layout(db, dbsize, D)) return 0;
+        int d = db_find(db, D, name.c_str());
+        if (d >= 0 && be16(&db[D.tabs[d].start + 0x14]) != cap) {
+            if (!db_resize_table(db, dbsize, name.c_str(), cap)) { why = "table " + name + ": " + nhl_roster_last_error; nhl_roster_last_error = why.c_str(); return 0; }
+            db_layout(db, dbsize, D);
+        }
+        const uint32_t s = d < 0 ? 0 : D.tabs[d].start;
+        const uint32_t desc = (uint32_t)img[h + 0x1C] * 16, len = 0x28 + desc + be32(&img[h + 8]) * cap;
+        if (d < 0 || (uint64_t)h + len > isize - 4 || (uint64_t)s + len > dbsize - 4 || be32(&db[s + 8]) != be32(&img[h + 8]) ||
+            db[s + 0x1C] != img[h + 0x1C] || memcmp(&db[s + 0x28], &img[h + 0x28], desc) != 0) {
+            why = "table " + name + (d < 0 ? ": not in the file" : ": other fields"); nhl_roster_last_error = why.c_str(); return 0;
+        }
+        memcpy(&img[h + 0x16], &db[s + 0x16], 2);
+        memcpy(&img[h + 0x28 + desc], &db[s + 0x28 + desc], len - 0x28 - desc);
+    }
+    db_fix_crcs(img, isize);
+    return 1;
+}
+
+/* 1 = both images hold the same rows, in any order (the game may keep them in its own). Of the teams only the
+ * number counts: the game resets a field of theirs as it loads a roster (func_003E05FC). */
+int nhl_roster_same_rows(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
+{
+    static std::string why;
+    Layout A, B;
+    if (a.size() != b.size() || !db_layout(a, be32(&a[8]), A) || !db_layout(b, be32(&b[8]), B)) { nhl_roster_last_error = "the game's image changed its form"; return 0; }
+    for (uint32_t t = 0; t < A.ntab; t++) {
+        const std::string name((const char*)&a[A.tabs[t].idx_pos], 4);
+        const int u = db_find(b, B, name.c_str());
+        const uint32_t ha = A.tabs[t].start, hb = u < 0 ? 0 : B.tabs[u].start, rec = be32(&a[ha + 8]), cnt = be16(&a[ha + 0x16]);
+        std::vector<std::string> ra, rb;
+        if (u >= 0 && be16(&b[hb + 0x16]) == cnt)
+            for (uint32_t r = 0; r < cnt; r++) {
+                ra.emplace_back((const char*)&a[ha + 0x28 + a[ha + 0x1C] * 16 + r * rec], rec);
+                rb.emplace_back((const char*)&b[hb + 0x28 + b[hb + 0x1C] * 16 + r * rec], rec);
+            }
+        std::sort(ra.begin(), ra.end()); std::sort(rb.begin(), rb.end());
+        if (u < 0 || ra.size() != cnt || (ra != rb && name != "ttOk")) { why = "table " + name + " did not arrive"; nhl_roster_last_error = why.c_str(); return 0; }
+    }
+    return 1;
+}
+
 /* Boot: raise the jersey capacity (setting [game] jersey_cap, env NHL_JERSEY_CAP, default on)
  * and install the roster fit. NHL_SCHEDULE_ROWS=<n> (test): NHL schedule tables to n rows
  * (1345 loads Puck Peak 32-team rosters; their other changes still need the 32-team code). */
