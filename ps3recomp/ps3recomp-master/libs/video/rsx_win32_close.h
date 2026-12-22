@@ -20,6 +20,12 @@
  * the fullscreen window, the game window stays enabled), the window thread grants it
  * the foreground first, and a repeated close request brings a dialog that is already
  * up to the front instead of being ignored.
+ *
+ * [NHL local patch] In fullscreen the backend hides the pointer over its window, and
+ * the small dialog was the only place where it showed; a click beside it gave the
+ * keyboard back to the game. While the dialog is up the pointer stays visible
+ * (rsx_win32_close_asking) and a click on the game goes to the dialog
+ * (rsx_win32_close_click).
  */
 #ifndef PS3RECOMP_RSX_WIN32_CLOSE_H
 #define PS3RECOMP_RSX_WIN32_CLOSE_H
@@ -32,6 +38,14 @@
 
 static volatile LONG s_rsx_close_asking = 0;   /* a dialog is up (one per backend) */
 static volatile DWORD s_rsx_close_tid = 0;     /* #366: the thread showing it */
+
+static int rsx_win32_close_asking(void) { return s_rsx_close_asking != 0; }
+
+/* The pointer may rest over the game: have the window choose it anew without a move. */
+static void rsx_win32_close_pointer(HWND hwnd)
+{
+    PostMessageA(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+}
 
 static int rsx_win32_close_dialog(HWND owner)
 {
@@ -52,6 +66,7 @@ static DWORD WINAPI rsx_win32_close_thread(LPVOID arg)
         PostMessageA(hwnd, RSX_WM_CLOSE_CONFIRMED, 0, 0);
     s_rsx_close_tid = 0;
     InterlockedExchange(&s_rsx_close_asking, 0);
+    rsx_win32_close_pointer(hwnd);
     return 0;
 }
 
@@ -63,6 +78,15 @@ static BOOL CALLBACK rsx_win32_close_raise(HWND w, LPARAM unused)
     SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     SetForegroundWindow(w);
     return FALSE;
+}
+
+/* WM_MOUSEACTIVATE: 1 = the click belongs to the dialog, answer MA_NOACTIVATEANDEAT. */
+static int rsx_win32_close_click(void)
+{
+    const DWORD tid = s_rsx_close_tid;
+    if (!rsx_win32_close_asking() || !tid) return 0;
+    EnumThreadWindows(tid, rsx_win32_close_raise, 0);
+    return 1;
 }
 
 /* WM_CLOSE / Escape: ask, without blocking the caller. A second request while
@@ -77,7 +101,7 @@ static void rsx_win32_request_close(HWND hwnd)
     }
     AllowSetForegroundWindow(ASFW_ANY);   /* #366: this (foreground) thread lets the dialog take it */
     t = CreateThread(NULL, 64u * 1024, rsx_win32_close_thread, (LPVOID)hwnd, 0, NULL);
-    if (t) { CloseHandle(t); return; }
+    if (t) { CloseHandle(t); rsx_win32_close_pointer(hwnd); return; }
     /* No thread: ask in place (blocks the pump while open, but still asks). */
     if (rsx_win32_close_dialog(hwnd))
         PostMessageA(hwnd, RSX_WM_CLOSE_CONFIRMED, 0, 0);

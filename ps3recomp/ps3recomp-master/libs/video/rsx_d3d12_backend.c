@@ -1415,7 +1415,13 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         InterlockedExchange(&s_sc_resize, 1);
         break;
     case WM_SETCURSOR:   /* [#163] no cursor over the fullscreen picture */
-        if (s_fs && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }
+        if (s_fs && LOWORD(lp) == HTCLIENT) {   /* but one to answer "Quit the game?" with */
+            SetCursor(rsx_win32_close_asking() ? LoadCursorA(NULL, (LPCSTR)IDC_ARROW) : NULL);
+            return TRUE;
+        }
+        break;
+    case WM_MOUSEACTIVATE:
+        if (rsx_win32_close_click()) return MA_NOACTIVATEANDEAT;
         break;
     case WM_HOTKEY:   /* [#120] CAP_GLOBAL_F9=1: F9 works without window focus */
         if (wp == 0x4E48) InterlockedExchange(&s_cap_hot_req, cap_hot_n());
