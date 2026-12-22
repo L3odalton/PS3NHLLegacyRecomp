@@ -43,6 +43,10 @@ target_link_libraries(launcher_parts PUBLIC SDL3::SDL3-static bcrypt ole32 oleau
 add_executable(Launcher WIN32 main.cpp app.rc)
 target_link_libraries(Launcher PRIVATE launcher_parts)
 
+# For tools/build_launcher.py: the decrypted EBOOT out of the update.
+add_executable(eboot eboot.cpp)
+target_link_libraries(eboot PRIVATE launcher_parts)
+
 # The same program driven by a script (keys, pictures of the window), see test_script in main.cpp.
 add_executable(launcher_test WIN32 main.cpp app.rc)
 target_compile_definitions(launcher_test PRIVATE LAUNCHER_TEST)

@@ -44,7 +44,7 @@ struct App {
     void picked(Pick what, const path& p);
     void save_theme();
     bool busy() const { return worker.joinable(); }
-    bool waiting() const { return busy() || account.on() || season.on() || connecting; }
+    bool waiting() const { return busy() || account.on() || season.on() || newer.on() || connecting; }
 
 private:
     struct Choice { path src; std::string found, error; };
@@ -59,7 +59,7 @@ private:
     std::string dir_error, dir_note;
     bool menu = true, desktop = false;
     // the work in the background
-    enum class Job { Install, Remove, Prepare, Report };
+    enum class Job { Install, Remove, Prepare, Report, Update };
     Job job = Job::Install;
     std::thread worker;
     InstallProgress progress;
@@ -87,11 +87,16 @@ private:
     std::string server, web, name;  // as set, its website, the player
     bool online = false;
     Link link = Link::Out;
-    Child account, season, connection, game_run;
+    Child account, season, newer, connection, game_run;
     std::string asked, reply;       // the question the account helper works on, its last line
-    std::string season_reply;
+    std::string season_reply, newer_reply;
     double load = -1;               // of the season; below 0: nothing is loading
     bool loaded = false;            // this look at the season had to load it
+    double update_load = -1;        // of the launcher's update, the same way
+    double update_share = 0;        // what the download was of the whole update
+    bool to_update = false;         // it is to be put in place as soon as nothing else works
+    bool update_failed = false;
+    bool updated = false;           // started by an update just now
     int year = 0;                   // the season on this computer, 0: none
     bool want_play = false, connecting = false, crashed = false, retry = false, to_sign = false;
     std::string problem;            // on the start page
@@ -110,6 +115,11 @@ private:
     void look_up();
     void sign(Step s, const std::string& error = {});
     void sign_out();
+    void catch_up();                // the launcher's update, then the season
+    void newer_done();
+    void put_update();
+    void update_over();
+    bool turned_away(const std::string& code, bool playing);
     void get_season();
     void season_done();
     void play();

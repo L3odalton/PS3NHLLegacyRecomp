@@ -28,6 +28,16 @@ Source find(const fs::path& exe, const fs::path& folder = {});
 // Copies the program into dir and lists the files in dir\program_files.txt. "" or an error.
 std::string install(const Source& s, const fs::path& dir, std::atomic<double>& frac, const std::atomic<bool>& cancel);
 
+// The build dir holds, from its version.txt: the server compares the id, people read the
+// version. Both are empty for a program that was put there by hand.
+struct Build { std::string version, id; };
+Build installed(const fs::path& dir);
+
+// Puts the program of a newer download (s) in the place of the one in dir. It is unpacked
+// whole before the first file moves, and an error puts every file back. What the player has
+// there stays, and so does what does not belong to the program. "" or an error.
+std::string update(const Source& s, const fs::path& dir, std::atomic<double>& frac, const std::atomic<bool>& cancel);
+
 // Removes the program and the game from dir; keep leaves saves, music, mods and settings.
 // Files this app did not put there stay. "" or an error.
 std::string uninstall(const fs::path& dir, bool keep);

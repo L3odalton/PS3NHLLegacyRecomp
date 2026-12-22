@@ -1,8 +1,11 @@
 #include "package.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <thread>
 
 #include "miniz.h"
 #include "plat.h"
@@ -11,9 +14,10 @@ namespace package {
 namespace {
 constexpr char kMark[] = "LCPACK01";
 constexpr const char* kList = "program_files.txt";
+constexpr const char* kBuild = "version.txt";
 // What belongs to the program when it lies in a folder (and what goes into the package).
 const char* const kFiles[] = { "NHLLegacy.exe", "NHLLauncher.exe", "lcconnect.exe", "SDL3.dll", "msvcp140.dll",
-                               "vcruntime140.dll", "vcruntime140_1.dll", "README.txt" };
+                               "vcruntime140.dll", "vcruntime140_1.dll", "README.txt", kBuild };
 const char* const kDirs[] = { "ffmpeg", "licenses", "tools/ealayer3" };
 
 struct Part { std::string name; uint64_t size; };
@@ -25,6 +29,30 @@ bool safe(const std::string& name)
     if (name.empty() || p.is_absolute() || p.has_root_name() || p.has_root_directory()) return false;
     for (const fs::path& s : p) if (s == "..") return false;
     return true;
+}
+
+std::vector<fs::path> listed(const fs::path& dir)
+{
+    std::vector<fs::path> files;
+    std::ifstream f(dir / kList, std::ios::binary);
+    for (std::string l; std::getline(f, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (safe(l)) files.push_back(plat::from_utf8(l));
+    }
+    return files;
+}
+
+// A virus scanner may still hold a new file for a moment.
+std::error_code move_file(const fs::path& from, const fs::path& to)
+{
+    std::error_code ec;
+    fs::create_directories(to.parent_path(), ec);
+    for (int i = 0; i < 20; i++) {
+        fs::rename(from, to, ec);
+        if (!ec) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return ec;
 }
 
 using Read = std::function<size_t(char*, size_t)>;
@@ -154,18 +182,65 @@ std::string install(const Source& s, const fs::path& dir, std::atomic<double>& f
     return "";
 }
 
+Build installed(const fs::path& dir)
+{
+    Build b;
+    std::ifstream f(dir / kBuild);
+    for (std::string l; std::getline(f, l);) {
+        if (l.rfind("version = ", 0) == 0) b.version = l.substr(10);
+        else if (l.rfind("id = ", 0) == 0) b.id = l.substr(5);
+    }
+    return b;
+}
+
+std::string update(const Source& s, const fs::path& dir, std::atomic<double>& frac, const std::atomic<bool>& cancel)
+{
+    std::error_code ec;
+    const fs::path work = dir / "data" / "launcher", fresh = work / "new", old = work / "old";
+    fs::remove_all(fresh, ec);
+    fs::remove_all(old, ec);
+    if (fs::exists(old, ec)) return "The last update is still in use.";
+    if (std::string e = install(s, fresh, frac, cancel); !e.empty()) { fs::remove_all(fresh, ec); return e; }
+
+    // Moving works for a program that runs, ours for one; writing over it does not.
+    std::vector<fs::path> files = listed(fresh);
+    const std::vector<fs::path> before = listed(dir);
+    if (files.empty() || !fs::exists(fresh / kBuild, ec)) { fs::remove_all(fresh, ec); return "The download is damaged. Download it again."; }
+    files.push_back(kList);
+    std::vector<fs::path> gone;
+    for (const fs::path& f : before) if (std::find(files.begin(), files.end(), f) == files.end()) gone.push_back(f);
+    // The build's name last: until then this counts as the old one and would be updated again.
+    std::stable_partition(files.begin(), files.end(), [](const fs::path& f) { return f != kBuild; });
+
+    std::vector<fs::path> away, in;
+    std::string err;
+    auto out = [&](const fs::path& f) {
+        std::error_code e;
+        if (!fs::exists(dir / f, e)) return true;
+        if (move_file(dir / f, old / f)) { err = plat::utf8(f) + " is in use."; return false; }
+        away.push_back(f);
+        return true;
+    };
+    for (const fs::path& f : files) {
+        if (!out(f)) break;
+        if (move_file(fresh / f, dir / f)) { err = "Cannot write " + plat::utf8(dir / f) + "."; break; }
+        in.push_back(f);
+    }
+    if (err.empty()) for (const fs::path& f : gone) if (!out(f)) break;
+    if (!err.empty()) {
+        for (auto f = in.rbegin(); f != in.rend(); ++f) fs::remove(dir / *f, ec);
+        for (auto f = away.rbegin(); f != away.rend(); ++f) move_file(old / *f, dir / *f);
+    }
+    fs::remove_all(fresh, ec);
+    fs::remove_all(old, ec);        // the launcher that runs stays until the next look for an update
+    return err;
+}
+
 std::string uninstall(const fs::path& dir, bool keep)
 {
     std::error_code ec;
     if (!fs::exists(dir / kList, ec)) return "NHL Legacy is not installed here.";
-    std::vector<fs::path> files;
-    {
-        std::ifstream f(dir / kList, std::ios::binary);
-        for (std::string l; std::getline(f, l);) {
-            if (!l.empty() && l.back() == '\r') l.pop_back();
-            if (safe(l)) files.push_back(plat::from_utf8(l));
-        }
-    }
+    const std::vector<fs::path> files = listed(dir);
     // The program first: while the game runs its exe cannot go, and then nothing else should.
     for (const fs::path& f : files) {
         fs::remove(dir / f, ec);

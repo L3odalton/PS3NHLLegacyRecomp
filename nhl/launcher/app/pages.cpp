@@ -9,15 +9,13 @@
 #include "imgui_internal.h"
 #include "look.h"
 #include "plat.h"
+#include "sony.h"
 #include "version.h"
 
 using namespace look;
 namespace fs = std::filesystem;
 
 namespace {
-// The European update, straight from Sony. The package carries its own checksum.
-constexpr const char* kUpdateUrl = "http://b0.ww.np.dl.playstation.net/tppkg/np/BLES02153/BLES02153_T0/59ad7f3ea7b1707d/"
-                                   "EP0006-BLES02153_00-NHL16PALPATCH001-A0101-V0100-PE.pkg";
 constexpr const char* kFolder = "NHL Legacy";
 constexpr uint64_t kGB = 1ull << 30;   // as Explorer counts
 constexpr const char* kIniHead = "; NHL Legacy native settings. Written by NHLLauncher; hand edits are kept.";
@@ -102,6 +100,7 @@ void App::start(const std::vector<std::string>& args, const path& exe)
     bool removing = false;
     for (size_t i = 0; i < args.size(); i++) {
         if (args[i] == "--remove" && i + 1 < args.size()) { dir = plat::from_utf8(args[++i]); removing = true; }
+        else if (args[i] == "--updated") updated = true;
         else if (args[i] == "--program" && i + 1 < args.size()) program = plat::from_utf8(args[++i]);
     }
     source = package::find(exe, program);
@@ -317,7 +316,8 @@ void App::install()
             ini.set("launcher", "theme", theme);
             if (!given.empty()) ini.set("online", "server", given);
             ini.save((dir / "nhl_settings.ini").wstring(), kIniHead);
-            work_error = plat::register_app(dir, APP_VERSION, package::folder_size(dir), menu, desktop);
+            const std::string v = package::installed(dir).version;
+            work_error = plat::register_app(dir, v.empty() ? APP_VERSION : v, package::folder_size(dir), menu, desktop);
             std::error_code ec;
             fs::remove(loaded_update(), ec);   // it is in the installation now
         }
@@ -355,6 +355,7 @@ void App::poll()
     work_done = false;
     if (job == Job::Remove) { if (work_error.empty()) go(Page::Removed, "close"); return; }
     if (job == Job::Prepare) { prepared(); return; }
+    if (job == Job::Update) { update_over(); return; }
     if (job == Job::Report) {
         crashed = false;
         problem = work_error.empty() ? "" : "The bug report could not be created.";

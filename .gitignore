@@ -35,6 +35,7 @@ recon/
 
 # Build output
 nhl/build*/
+dist/
 build/
 *.exe
 *.dll

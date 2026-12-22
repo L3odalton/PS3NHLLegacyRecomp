@@ -23,6 +23,7 @@ std::string download(const std::string& url, const fs::path& file, std::atomic<d
 
 // The app's entry in the system: the list of installed apps and the shortcuts.
 std::string register_app(const fs::path& dir, const std::string& version, uint64_t bytes, bool menu, bool desktop);
+void registered_version(const fs::path& dir, const std::string& version);   // after an update
 void unregister_app(const fs::path& dir);          // only what points into dir
 fs::path registered_dir();                         // where the app is installed, or empty
 

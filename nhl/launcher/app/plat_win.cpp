@@ -181,6 +181,13 @@ std::string register_app(const fs::path& dir, const std::string& version, uint64
     return a && b ? "" : "Windows did not accept a shortcut.";
 }
 
+void registered_version(const fs::path& dir, const std::string& version)
+{
+    const std::wstring v = from_utf8(version).wstring();
+    if (same_dir(registered_dir(), dir))
+        RegSetKeyValueW(HKEY_CURRENT_USER, kUninstall, L"DisplayVersion", REG_SZ, v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
+}
+
 void unregister_app(const fs::path& dir)
 {
     shortcut(FOLDERID_Programs, dir / "Launcher.exe", false);

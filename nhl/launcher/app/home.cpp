@@ -1,6 +1,6 @@
 // The start page, the sign-in and everything between the Play button and the game: the
-// account (lcconnect status, link, claim, signout), the season the server plays (lcconnect
-// season) and the connection the game runs over (lcconnect itself).
+// account (lcconnect status, link, claim, signout), the launcher's own update (lcconnect
+// launcher), the season the server plays (lcconnect season) and the connection the game runs over (lcconnect itself).
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -23,6 +23,7 @@ namespace {
 constexpr const char* kServer = "Legacy Connected";
 constexpr const char* kIniHead = "; NHL Legacy native settings. Written by the launcher; hand edits are kept.";
 constexpr const char* kBind = "127.0.0.1";
+constexpr double kLoadShare = .9;       // the download's part of an update
 
 // The value of "key" in the flat JSON object of an lcconnect line: a string, or a number or
 // true as text; "" when it is missing.
@@ -138,6 +139,8 @@ void App::enter_home()
             SDL_DestroySurface(s);
             if (photo) break;
         }
+    // One that was loaded while the game was played offline.
+    if (!updated && fs::exists(dir / "data" / "launcher" / "update.exe", ec)) { to_update = true; update_share = 0; }
     look_up();
 }
 
@@ -189,14 +192,14 @@ void App::answered()
             }
         } else if (to_sign) sign(Step::Choose, sign_error);
         to_sign = false;
-        if (link == Link::In && online) get_season();
+        if (link == Link::In) catch_up();
         return;
     }
     // link and claim
     if (in) {
         link = Link::In;
         go(Page::Home, "play");
-        if (online) get_season();
+        catch_up();
     } else if (cmd == "claim") { sign_error = words(code); focus = "field"; }
     else sign(code == "only_code" ? Step::Code : Step::Choose, words(code));
 }
@@ -222,12 +225,85 @@ void App::sign(Step s, const std::string& error)
 void App::sign_out()
 {
     season.stop();
-    load = -1;
+    newer.stop();
+    load = update_load = -1;
     link = Link::Out;
     name.clear();
     sign_error.clear();
     problem.clear();
     ask("signout");
+}
+
+// ---- the launcher's update --------------------------------------------------------
+
+// Everything the server wants us to have: its build of the launcher and the game, and then
+// its season. Offline the update is only loaded, and put in place at the next start.
+void App::catch_up()
+{
+    if (newer.on() || season.on() || to_update || (busy() && job == Job::Update)) return;
+    problem.clear();
+    update_failed = false;
+    newer_reply.clear();
+    update_share = 0;
+    if (!helper(newer, { "launcher", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id }, "update.log")) newer_done();
+}
+
+// The server knows us no longer, or does not answer. playing: the player waits for the game.
+bool App::turned_away(const std::string& code, bool playing)
+{
+    if (code == "unreachable") { link = Link::Unreachable; return true; }
+    if (!about_account(code)) return false;
+    link = Link::Out;
+    name.clear();
+    if (playing) sign(Step::Choose, words(code));
+    else sign_error = words(code);
+    return true;
+}
+
+void App::newer_done()
+{
+    update_load = -1;
+    const std::string code = field_of(newer_reply, "code");
+    const bool good = field_of(newer_reply, "linked") == "true" && field_of(newer_reply, "error").empty();
+    if (good && field_of(newer_reply, "update") != "true") {
+        link = Link::In;
+        updated = false;
+        if (online) get_season();
+        else want_play = false;
+        return;
+    }
+    const bool playing = std::exchange(want_play, false);
+    if (good && !updated) { to_update = online; return; }
+    if (!good && turned_away(code, playing && online)) return;
+    // Also when the update that was just put in place is again not the server's.
+    updated = false;
+    update_failed = online;
+    if (online) problem = code == "full" ? "The drive is full." : "The update failed.";
+}
+
+void App::put_update()
+{
+    to_update = false;
+    job = Job::Update;
+    work_error.clear();
+    program_frac = 0;
+    worker = std::thread([this] {
+        std::error_code ec;
+        const fs::path file = dir / "data" / "launcher" / "update.exe";
+        work_error = package::update(package::find(file), dir, program_frac, progress.cancel);
+        std::ofstream(dir / "logs" / "updates.log", std::ios::app) << (work_error.empty() ? "in place: " + package::installed(dir).version : work_error) << "\n";
+        fs::remove(file, ec);       // one that did not work is loaded anew
+        if (work_error.empty()) plat::registered_version(dir, package::installed(dir).version);
+        work_done = true;
+    });
+}
+
+void App::update_over()
+{
+    if (work_error.empty() && plat::start(dir / package::kLauncher, { "--updated" }, dir)) { quit = true; return; }
+    if (!online) return;
+    update_failed = true;
+    problem = "The update failed.";
 }
 
 // ---- the season ------------------------------------------------------------------
@@ -252,13 +328,7 @@ void App::season_done()
         if (start && online) prepare();
         return;
     }
-    if (about_account(code)) {
-        link = Link::Out;
-        name.clear();
-        if (start) sign(Step::Choose, words(code));
-        else sign_error = words(code);
-    } else if (code == "unreachable") link = Link::Unreachable;
-    else { problem = code == "full" ? "The drive is full." : "The download failed."; retry = true; }
+    if (!turned_away(code, start)) { problem = code == "full" ? "The drive is full." : "The download failed."; retry = true; }
 }
 
 // ---- playing ---------------------------------------------------------------------
@@ -271,8 +341,8 @@ void App::play()
     if (server.empty()) { sign(Step::Server); return; }
     if (link == Link::Unreachable) { look_up(); return; }
     if (link != Link::In) { sign(Step::Choose, sign_error); return; }
-    want_play = true;       // the server may have another season since the last look
-    get_season();
+    want_play = true;       // the server may have something new since the last look
+    catch_up();
 }
 
 // The game's update folder and roster are put together anew: online from the server's season
@@ -371,6 +441,13 @@ void App::poll_home()
         if (const std::string d = field_of(l, "done"); !d.empty()) { load = atof(d.c_str()); year = atoi(field_of(l, "year").c_str()); loaded = true; }
     }
     if (season.ended(code)) season_done();
+    while (newer.line(l)) {
+        if (l.empty()) continue;
+        newer_reply = l;
+        if (const std::string d = field_of(l, "done"); !d.empty()) { update_load = atof(d.c_str()); update_share = kLoadShare; want_play = false; }
+    }
+    if (newer.ended(code)) newer_done();
+    if (to_update && !busy() && !away && !connecting && !season.on()) put_update();
     while (connection.line(l)) if (connecting && !l.empty()) connected(l);
     if (connection.ended(code) && connecting) { connecting = false; link = Link::Unreachable; }
     if (game_run.ended(code)) game_over(code);
@@ -404,45 +481,52 @@ void App::draw_play(ImVec2 o, ImVec2 size)
     const Dark dark;
     const float w = 260 * S, x = o.x + 40 * S;
     float y = o.y + size.y - 40 * S - 54 * S;
-    const bool starting = (busy() && job == Job::Prepare) || connecting || want_play, loading = online && load >= 0;
+    const bool placing = to_update || (busy() && job == Job::Update), updating = placing || (online && update_load >= 0);
+    const bool starting = (busy() && job == Job::Prepare) || connecting || want_play, loading = updating || (online && load >= 0);
     const bool lost = online && link == Link::Unreachable, old = online && link == Link::Old;
 
-    const char* label = old ? "Open website" : lost || (retry && !problem.empty() && online) ? "Try again" : starting && !loading ? "Starting" : "Play";
+    const char* label = old ? "Open website" : lost || ((retry || update_failed) && !problem.empty() && online) ? "Try again" : starting && !loading ? "Starting" : "Play";
     const bool ready = !starting && !loading && !busy() && !(online && link == Link::Checking);
     if (button("play", ImVec2(x, y), ImVec2(w, 54 * S), label, Kind::Primary, ready, 19)) {
         if (old) SDL_OpenURL(web.c_str());
         else if (lost) look_up();
-        else if (retry && !problem.empty() && online) { retry = false; get_season(); }
+        else if (retry && !problem.empty() && online) { retry = false; catch_up(); }
+        else if (update_failed && !problem.empty() && online) catch_up();
         else play();
     }
     if (std::exchange(enter, false)) jump(ready ? "play" : starting ? "t0" : "mode");
     if (ready) focus_on("play");
-    if (crashed) {
+    if (update_failed && online && !web.empty() && !lost && !updating) {
+        const std::string t = "Open website";
+        if (button("site", ImVec2(x + w + 12 * S, y), ImVec2(button_width(t) + 18 * S, 54 * S), t, Kind::Quiet)) SDL_OpenURL(web.c_str());
+    } else if (crashed) {
         const std::string t = "Create bug report";
         if (button("report", ImVec2(x + w + 12 * S, y), ImVec2(button_width(t) + 18 * S, 54 * S), t, Kind::Quiet, !busy())) report();
     }
 
     y -= 12 * S + 38 * S;
-    ImGui::BeginDisabled(starting);
+    ImGui::BeginDisabled(starting || placing);
     if (choice("mode", ImVec2(x, y), ImVec2(w, 38 * S), "Online", "Offline", &online)) {
         save("launcher", "online", online ? "1" : "0");
         problem.clear();
-        crashed = retry = false;
+        crashed = retry = update_failed = false;
         if (online && (link == Link::Unreachable || (link == Link::Checking && asked.empty()))) look_up();
-        else if (online && link == Link::In) get_season();
+        else if (online && link == Link::In) catch_up();
     }
     focus_on("mode");
     ImGui::EndDisabled();
 
     std::string say;
     bool bad = true;
-    if (loading) { say = "Downloading season " + season_name(year) + ", " + std::to_string((int)(load * 100)) + "%"; bad = false; }
+    const double done = !updating ? load : placing ? update_share + (1 - update_share) * program_frac * busy() : update_load * update_share;
+    if (updating) { say = "Updating, " + std::to_string((int)(done * 100)) + "%"; bad = false; }
+    else if (loading) { say = "Downloading season " + season_name(year) + ", " + std::to_string((int)(load * 100)) + "%"; bad = false; }
     else if (old) say = "This launcher is out of date. Download the new one.";
     else if (lost) say = std::string(kServer) + " is not reachable.";
     else if (!problem.empty()) say = problem;
     else if (crashed) say = "The game crashed.";
     if (say.empty()) return;
-    if (loading) { y -= 26 * S; look::progress(ImVec2(x, y), w, load); y += 6 * S; }
+    if (loading) { y -= 26 * S; look::progress(ImVec2(x, y), w, done); y += 6 * S; }
     const float room = size.x - 80 * S;
     text(ImVec2(x, y - 16 * S - measure(say, 14, Font::Regular, room).y), say, 14, bad ? IM_COL32(0xf1, 0xa1, 0xa3, 255) : IM_COL32(0xcc, 0xcc, 0xcc, 255), Font::Regular, room);
 }

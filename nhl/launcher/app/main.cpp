@@ -227,6 +227,8 @@ int main(int, char**)
         std::filesystem::copy_file(exe, copy, std::filesystem::copy_options::overwrite_existing, ec);
         return !ec && plat::start(copy, { "--remove", plat::utf8(exe.parent_path()) }, copy.parent_path()) ? 0 : 1;
     }
+    // After an update the old launcher is still on its way out.
+    if (!args.empty() && args[0] == "--updated") for (int i = 0; i < 100 && !plat::first(exe); i++) SDL_Delay(100);
     if (!plat::first(exe)) return 0;
 
 #ifdef LAUNCHER_TEST
@@ -272,7 +274,8 @@ int main(int, char**)
         app.renderer = s.ren;
         app.start(args, exe);
 #ifdef LAUNCHER_TEST
-        for (size_t i = 0; i + 1 < args.size(); i++) if (args[i] == "--script") g_script.f.open(plat::from_utf8(args[i + 1]));
+        if (const char* f = SDL_getenv("LAUNCHER_SCRIPT")) g_script.f.open(plat::from_utf8(f));     // for the one an update starts
+        for (size_t i = 0; i + 1 < args.size(); i++) if (args[i] == "--script") { g_script.f.close(); g_script.f.open(plat::from_utf8(args[i + 1])); }
 #endif
         SDL_AddEventWatch(watch, &s);
         edge(s.win);

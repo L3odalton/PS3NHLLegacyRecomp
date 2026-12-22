@@ -39,6 +39,23 @@ the first one.
 
 ---
 
+## Everything in one step
+
+```bat
+python tools\build_launcher.py --server <source of Legacy Connected>
+```
+
+This does all of what follows and writes `dist\NHL Legacy.exe`, the one file players of a
+Legacy Connected server get: launcher, game program, connection helper and the parts from
+other projects. The first run takes about 20 to 40 minutes. After that it only builds what has
+changed. It loads the 1.01 update from Sony, or takes yours with `--update <file.pkg>`, and
+it needs Python 3.11 or newer and Go 1.27 or newer besides the tools above. The file holds
+translated code of the game: it is for the players of your own server, not for publishing.
+
+The sections below are the same steps by hand.
+
+---
+
 ## 1. Build the launcher and install your copy
 
 ```bat
