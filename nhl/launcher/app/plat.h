@@ -32,6 +32,7 @@ fs::path registered_dir();                         // where the app is installed
 void window_edge(void* native, bool light);
 
 bool recycle(const fs::path& p);                   // a file or folder into the system's bin
+void open(const fs::path& folder);                 // in the file manager
 void reveal(const fs::path& file);                 // shows it in the file manager
 // One launcher per program file: false when it already runs, and that one is told so;
 // knocked() is then true there once. raise() brings a program's window to the front.

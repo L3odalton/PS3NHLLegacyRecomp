@@ -30,7 +30,7 @@ FetchContent_MakeAvailable(SDL3)
 set(UP ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(IMGUI ${UP}/third_party/imgui)
 add_library(launcher_parts STATIC
-    child.cpp graphics.cpp home.cpp look.cpp music.cpp package.cpp pages.cpp plat_win.cpp
+    child.cpp graphics.cpp home.cpp look.cpp music.cpp package.cpp pages.cpp plat_win.cpp settings.cpp
     ${UP}/installer.cpp ${UP}/stock_roster.cpp ${UP}/mod_import.cpp ${UP}/iso9660.cpp ${UP}/pkg.cpp
     ${UP}/self_decrypt.cpp ${UP}/trax.cpp ${UP}/audio_pack.cpp ${UP}/bug_report.cpp ${UP}/third_party/miniz/miniz.c
     ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp

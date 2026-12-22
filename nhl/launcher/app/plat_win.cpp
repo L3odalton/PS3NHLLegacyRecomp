@@ -225,6 +225,8 @@ bool recycle(const fs::path& p)
     return !SHFileOperationW(&op) && !op.fAnyOperationsAborted;
 }
 
+void open(const fs::path& folder) { ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+
 void reveal(const fs::path& file)
 {
     ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + file.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);

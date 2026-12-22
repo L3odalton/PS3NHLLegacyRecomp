@@ -392,6 +392,44 @@ bool field(const char* id, ImVec2 at, ImVec2 size, std::string* v, const char* e
     return hit;
 }
 
+bool note(const char* id, ImVec2 at, ImVec2 size, std::string* v, const char* example, bool controller, bool* writing)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 pad(12 * S, 10 * S);
+    dl->AddRectFilled(at, at + size, C.bg, 4 * S);
+    bool hit = false, on = false;
+    ImGui::SetCursorScreenPos(at);
+    if (controller) {
+        hit = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
+        // The end of a long text is what is being written.
+        const float w = size.x - 2 * pad.x, over = std::max(0.0f, measure(*v, 14, Font::Regular, w).y - (size.y - 2 * pad.y));
+        dl->PushClipRect(at + pad, at + size - pad, true);
+        if (!v->empty()) text(at + pad - ImVec2(0, over), *v, 14, C.text, Font::Regular, w);
+        dl->PopClipRect();
+    } else {
+        static char b[2001];
+        snprintf(b, sizeof b, "%s", v->c_str());
+        ImGui::PushFont(font(Font::Regular), font_px(14));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, pad);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4 * S);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32_BLACK_TRANS);
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
+        ImGui::PushID(id);
+        ImGui::InputTextMultiline("##v", b, sizeof b, size, ImGuiInputTextFlags_WordWrap);
+        ImGui::PopID();
+        on = ImGui::IsItemActive();
+        // Escape leaves the text; the library would also take back what was written.
+        if (!ImGui::IsKeyPressed(ImGuiKey_Escape, false)) *v = b;
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+        ImGui::PopFont();
+    }
+    *writing = on;
+    if (v->empty() && !on) text(at + pad, example, 14, C.dim);
+    dl->AddRect(at, at + size, on ? C.accent : C.edge, 4 * S, 0, on ? 2 * S : S);
+    return hit;
+}
+
 // Colour and letters as on the website (web.go: tone, initials).
 void wordmark(ImVec2 at)
 {

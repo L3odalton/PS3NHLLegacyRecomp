@@ -230,6 +230,7 @@ void App::check_dir()
 {
     std::error_code ec;
     dir_error.clear();
+    if (repairing) { dir_used = false; return; }    // the folder is this one, and has room
     dir_used = install_complete(dir.wstring());
     if (!can_write(dir)) { dir_error = "Only an administrator can write here. Choose another folder."; dir_used = false; return; }
     if (dir_used) { dir_note = "Already installed here. Saves and settings stay."; return; }
@@ -316,10 +317,10 @@ void App::install()
     work_error.clear();
     const std::string theme = look::light ? "light" : "dark";
     job = Job::Install;
-    worker = std::thread([this, theme, whole = !dir_used] {
+    worker = std::thread([this, theme, whole = !dir_used, anew = repairing] {
         work_error = package::install(source, dir, program_frac, progress.cancel);
         if (work_error.empty() && whole) {
-            run_install({ dir.wstring(), game.src.wstring(), update.src.wstring(), L"" }, progress);
+            run_install({ dir.wstring(), game.src.wstring(), update.src.wstring(), L"", anew }, progress);
             std::string log;
             { std::lock_guard<std::mutex> l(progress.m); log = progress.log; }
             std::error_code ec;
@@ -330,7 +331,7 @@ void App::install()
                 work_error = p == std::string::npos ? "cancelled" : install_error(log.substr(p + 7, log.find('\n', p) - p - 7));
             }
         }
-        if (work_error.empty()) {
+        if (work_error.empty() && !anew) {
             Ini ini;
             ini.load((dir / "nhl_settings.ini").wstring());
             ini.set("launcher", "theme", theme);
@@ -338,9 +339,9 @@ void App::install()
             ini.save((dir / "nhl_settings.ini").wstring(), kIniHead);
             const std::string v = package::installed(dir).version;
             work_error = plat::register_app(dir, v.empty() ? APP_VERSION : v, package::folder_size(dir), menu, desktop);
-            std::error_code ec;
-            fs::remove(loaded_update(), ec);   // it is in the installation now
         }
+        std::error_code ec;
+        if (work_error.empty()) fs::remove(loaded_update(), ec);   // it is in the installation now
         work_done = true;
     });
 }
@@ -368,7 +369,7 @@ void App::poll()
         load_done = false;
         if (load_error.empty()) picked(Pick::Update, path(update.src));
         else if (load_error != "cancelled") update.error = load_error;
-        focus = "pkg";
+        if (page == Page::Setup) focus = "pkg";
     }
     if (!work_done || !worker.joinable()) return;
     worker.join();
@@ -377,13 +378,9 @@ void App::poll()
     if (job == Job::Prepare) { prepared(); return; }
     if (job == Job::Update) { update_over(); return; }
     if (job == Job::Songs || job == Job::Import || job == Job::Export) { music_done(); return; }
-    if (job == Job::Report) {
-        crashed = false;
-        problem = work_error.empty() ? "" : "The bug report could not be created.";
-        if (work_error.empty()) plat::reveal(report_file);
-        return;
-    }
-    if (work_error.empty()) enter_home();
+    if (job == Job::Report) { report_made(); return; }
+    if (work_error.empty() && std::exchange(repairing, false)) go(Page::Home, "repair");
+    else if (work_error.empty()) enter_home();
     else if (work_error == "cancelled") { work_error.clear(); check_dir(); go(Page::Setup, "install"); }
     else focus = "again";
 }
@@ -429,7 +426,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
     const float x = o.x + std::round((size.x - w) / 2);
     float y = o.y + std::max(16 * S, std::round((size.y - height) / 2));
     const float top = y;
-    const std::string head = "Set up your game";
+    const std::string head = repairing ? "Repair" : "Set up your game";
     const ImVec2 hs = measure(head, 26, Font::Bold);
     text(ImVec2(o.x + (size.x - hs.x) / 2, y), head, 26, C.text, Font::Bold);
     y += hs.y + 16 * S;
@@ -467,6 +464,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
         y += row(at_y(), in, "Update 1.01", l, !loading && !update.src.empty(), b);
     }
     const ImU32 dc = dir_error.empty() ? C.dim : C.error;
+    if (!repairing) {
     y += row(at_y(), in, "Install to", { { shorten(plat::utf8(dir), 13, in - button_width("Change") - 20 * S), dc }, { dir_error.empty() ? dir_note : dir_error, dc } },
              false, { { "dir", "Change", Kind::Quiet, [this] { choose(Pick::Target); } } }, dir_used);
 
@@ -478,12 +476,25 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
     check("menu", ImVec2(cx1, y), "Start menu", &menu);
     check("desktop", ImVec2(cx, y), "Desktop", &desktop);
     y += 24 * S + 22 * S;
+    }
 
     if (!source.ok()) y += text(at_y(), "This download is not complete. Download it again.", 13, C.error).y + 10 * S;
     const bool ready = source.ok() && dir_error.empty() && !loading && (dir_used || (!game.src.empty() && !update.src.empty()));
-    if (button("install", at_y(), ImVec2(in, 40 * S), dir_used ? "Use this installation" : "Install", Kind::Primary, ready, 15)) install();
+    if (button("install", at_y(), ImVec2(in, 40 * S), repairing ? "Repair" : dir_used ? "Use this installation" : "Install", Kind::Primary, ready, 15)) install();
     focus_on("install");
-    y += 40 * S + pad;
+    y += 40 * S;
+    if (repairing) {
+        y += 10 * S;
+        const bool back = button("leave", at_y(), ImVec2(in, 40 * S), "Cancel", Kind::Quiet, true, 15);
+        focus_on("leave");
+        if (back || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            if (loader.joinable()) load_cancel = true;
+            repairing = false;
+            go(Page::Home, "repair");
+        }
+        y += 40 * S;
+    }
+    y += pad;
     card = y - card_top;
     height = y - top;
 }
@@ -564,7 +575,7 @@ void App::draw_installing(ImVec2 o, ImVec2 size)
     const ImVec2 a(o.x + std::round((size.x - w) / 2), o.y + std::round((size.y - h) / 2));
     panel(a, a + ImVec2(w, h));
     ImVec2 p = a + ImVec2(pad, pad);
-    text(p, failed ? "Installation stopped" : "Installing", 20, C.text, Font::Bold);
+    text(p, failed ? "Installation stopped" : repairing ? "Repairing" : "Installing", 20, C.text, Font::Bold);
     p.y += 38 * S;
     if (failed) {
         text(p, work_error, 14, C.error, Font::Regular, in);
@@ -659,10 +670,11 @@ void App::draw(ImVec2 o, ImVec2 size)
     if (!pad_used) return;
     ImVec2 r(o.x + size.x - 16 * S, f.y + bar / 2);
     const bool list = !g.OpenPopupStack.empty();
-    if (list || now == Page::Browse || now == Page::SignIn || now == Page::News) r.x -= hint(r, "B", "Back") + 18 * S;
-    else if (now == Page::Home && (area == Area::Page || area == Area::Bar)) r.x -= hint(r, "B", area == Area::Page && tab == Tab::Music && view != View::Main ? "Back" : "Menu") + 18 * S;
-    if (keys && (now == Page::SignIn || (now == Page::Home && tab == Tab::Music))) r.x -= hint(r, "X", "Delete") + 18 * S;
+    if (list || (now == Page::Setup && repairing) || now == Page::Browse || now == Page::SignIn || now == Page::News) r.x -= hint(r, "B", "Back") + 18 * S;
+    else if (now == Page::Home && (area == Area::Page || area == Area::Bar)) r.x -= hint(r, "B", area == Area::Page && (view != View::Main || keys) ? "Back" : "Menu") + 18 * S;
+    if (keys && (now == Page::SignIn || (now == Page::Home && (tab == Tab::Music || tab == Tab::Help)))) r.x -= hint(r, "X", "Delete") + 18 * S;
     if (now == Page::Browse && pick == Pick::Songs && !ticked.empty()) r.x -= hint(r, "X", "Add") + 18 * S;
+    if (now == Page::Home && area == Area::Page && view == View::Servers && removable) r.x -= hint(r, "X", "Remove") + 18 * S;
     r.x -= hint(r, "A", "Select") + 18 * S;
     if (now == Page::Home && !list) hint(r, "LB  RB", "Pages");
 }

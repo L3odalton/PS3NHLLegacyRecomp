@@ -1,6 +1,7 @@
 // The launcher's pages: setting the game up, the installation and the removal (pages.cpp),
 // the start page, the sign-in and the way into the game (home.cpp), the graphics
-// (graphics.cpp) and the music (music.cpp). Mods, patches, settings and help are still in the old launcher.
+// (graphics.cpp), the music (music.cpp), the settings and the help (settings.cpp). Mods and
+// patches are still in the old launcher.
 #pragma once
 #include <atomic>
 #include <functional>
@@ -64,7 +65,7 @@ struct App {
     void picked(Pick what, const std::vector<path>& all);
     void save_theme();
     bool busy() const { return worker.joinable(); }
-    bool waiting() const { return busy() || reading || account.on() || season.on() || newer.on() || connecting; }
+    bool waiting() const { return busy() || reading || account.on() || season.on() || newer.on() || known.on() || forget.on() || mail.on() || connecting; }
 
 private:
     struct Choice { path src; std::string found, error; };
@@ -77,6 +78,7 @@ private:
     // the folder
     bool dir_used = false;          // a complete installation is there
     std::string dir_error, dir_note;
+    bool repairing = false;         // the setup writes the game files of dir again
     bool menu = true, desktop = false;
     // the work in the background
     enum class Job { Install, Remove, Prepare, Report, Update, Songs, Import, Export };
@@ -107,7 +109,7 @@ private:
     std::string server, web, name;  // as set, its website, the player
     bool online = false;
     Link link = Link::Out;
-    Child account, season, newer, connection, game_run;
+    Child account, season, newer, connection, game_run, known, forget, mail;
     std::string asked, reply;       // the question the account helper works on, its last line
     std::string season_reply, newer_reply;
     double load = -1;               // of the season; below 0: nothing is loading
@@ -121,6 +123,8 @@ private:
     std::string version, newer_version;
     struct Release { std::string version, date; std::vector<std::string> items; };
     std::vector<Release> news;      // since the version that is installed
+    std::vector<Release> history;   // the versions up to it
+    bool past = false;              // the page What's new shows these
     Area area = Area::None;         // where the selection was when this frame began
     std::vector<std::vector<std::string>> columns;  // the ids; of this frame
     std::vector<std::string> header;                // the line above them
@@ -144,7 +148,7 @@ private:
     void draw_graphics(ImVec2 at, ImVec2 size);
 
     // the page Music
-    enum class View { Main, List, Name, Delete, Export, Import };
+    enum class View { Main, List, Name, Delete, Export, Import, Servers };   // Servers: of Settings
     struct Song { path file; std::string key; };    // key: of its details
     struct Playlist { path folder; std::string name; int songs = 0; };
     View view = View::Main;
@@ -169,7 +173,7 @@ private:
     void read_songs(const path& folder, bool trax, std::vector<Song>& out);
     void show(View v, const std::string& first = {});
     void leave_view();
-    bool music_locked() const;
+    bool locked() const;
     void add_songs(const std::vector<std::pair<path, std::vector<path>>>& what);    // folder, files
     void remove_song(const path& p);
     void name_list();
@@ -181,10 +185,38 @@ private:
     void drop(const path& p);       // during the setup
     void draw_music(ImVec2 at, ImVec2 size);
 
+    // the pages Settings and Help
+    struct Server { std::string address, base, name; };     // base: its URL; name: the player there
+    std::vector<Server> servers, looked;                    // looked: while the helper lists them
+    std::string base;                                       // of the server that is set
+    std::string server_was;                                 // while another one is being added
+    bool intro = false, european = false;
+    bool removable = false;                                 // the selection is on a server that can go
+    Tab shown_tab = Tab::Play;
+    enum class Mail { None, Packing, Sending, Sent };
+    Mail mailing = Mail::None;
+    std::string bug_note, report_error, last_server;        // last_server: base of the last game's
+    std::string mail_to, mail_reply;                        // mail_to "": the player keeps the file
+    void enter_settings();
+    void remember_server();
+    void look_known();
+    void choose_server(const Server& s);
+    void forget_server(const Server& s);
+    void leave_server();
+    const Server* report_target() const;                    // null: not signed in there
+    void report_made();
+    void mail_done();
+    void poll_settings();
+    void repair();
+    void draw_settings(ImVec2 at, ImVec2 size);
+    void draw_servers(ImVec2 at, ImVec2 size);
+    void draw_help(ImVec2 at, ImVec2 size);
+
     void enter_home();
     void jump(const std::string& id) { focus = id; jumping = true; }
     void save(const char* section, const char* key, const std::string& value);
     bool helper(Child& c, const std::vector<std::string>& args, const char* log);
+    static std::string words_for(const std::string& code);    // what the player reads for an error
     void ask(const std::string& cmd, const std::vector<std::string>& more = {});
     void answered();
     void look_up();
@@ -193,7 +225,7 @@ private:
     void catch_up();                // the launcher's update, then the season
     void newer_done();
     void get_update();
-    void read_news();
+    void read_news(bool before);
     void draw_news(ImVec2 at, ImVec2 size);
     void put_update();
     void update_over();
@@ -206,7 +238,6 @@ private:
     void connected(const std::string& l);
     void start_game();
     void game_over(int code);
-    void report();
     void poll_home();
     void draw_photo(ImVec2 at, ImVec2 size);
     void draw_play(ImVec2 at, ImVec2 size);
@@ -231,6 +262,9 @@ private:
     float row(ImVec2 at, float width, const char* title, const std::vector<std::pair<std::string, ImU32>>& lines, bool ticked,
               const std::vector<struct RowButton>& buttons, bool first = false);
 };
+
+// A value of a line lcconnect prints, "" when it is missing.
+std::string field_of(const std::string& json, const char* key);
 
 // The server named in the download's file name, or "".
 std::string server_of(const std::filesystem::path& exe);

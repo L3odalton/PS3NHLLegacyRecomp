@@ -116,6 +116,9 @@ bool same_size(const fs::path& file, uint64_t size)
     return fs::is_regular_file(file, ec) && fs::file_size(file, ec) == size;
 }
 
+// Finished before, so this run can skip it.
+bool in_place(const InstallProgress& p, const fs::path& file, uint64_t size) { return !p.anew && same_size(file, size); }
+
 bool is_iso(const std::wstring& src)
 {
     std::error_code ec;
@@ -162,7 +165,8 @@ void copy_file(const fs::path& from, const fs::path& to, InstallProgress& p, dou
     fs::create_directories(to.parent_path(), ec);
     CopyCtx c{ &p, f0, f1 };
     BOOL cancel = FALSE;
-    if (!CopyFileExW(from.c_str(), to.c_str(), copy_progress, &c, &cancel, 0)) {
+    const fs::path tmp = to.wstring() + L".part";   // a stopped repair leaves the old file
+    if (!CopyFileExW(from.c_str(), tmp.c_str(), copy_progress, &c, &cancel, 0) || !MoveFileExW(tmp.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         check_cancel(p);
         throw std::runtime_error("could not copy " + narrow(from.wstring()) + " to " + narrow(to.wstring()));
     }
@@ -184,7 +188,7 @@ void step_extract_iso(const std::wstring& iso_path, const fs::path& dest, Instal
         if (!wanted(f)) continue;
         count++;
         const fs::path out = dest / fs::path(widen(f.path));
-        if (same_size(out, f.size)) { done += f.size; skipped++; continue; }   // resume
+        if (in_place(p, out, f.size)) { done += f.size; skipped++; continue; }   // resume
         p.set_label("Extracting " + f.path);
         std::error_code ec;
         fs::create_directories(out.parent_path(), ec);
@@ -218,7 +222,7 @@ void step_cache(const fs::path& usrdir, const fs::path& cache, InstallProgress& 
         const fs::path from = usrdir / f, to = cache / f;
         const uint64_t n = fs::file_size(from, ec);
         if (ec) throw std::runtime_error(std::string("the disc is missing PS3_GAME/USRDIR/") + f);
-        if (!same_size(to, n)) {
+        if (!in_place(p, to, n)) {
             p.set_label(std::string("Building the game cache: ") + f);
             copy_file(from, to, p, (double)done / total, (double)(done + n) / total);
         }
@@ -301,7 +305,7 @@ int carve_archive(const fs::path& archive, const fs::path& out_dir, InstallProgr
         const fs::path out = out_dir / name;
         const uint64_t len = pos - found[k];
         movies++;
-        if (same_size(out, len)) continue;
+        if (in_place(p, out, len)) continue;
         FILE* o = _wfopen((out.wstring() + L".part").c_str(), L"wb");
         if (!o) throw std::runtime_error("cannot write " + narrow(out.wstring()));
         _fseeki64(f, (long long)found[k], SEEK_SET);
@@ -353,7 +357,7 @@ int eb_vp6_entries(const fs::path& archive, const fs::path& out_dir, InstallProg
         snprintf(out_name, sizeof out_name, "%s_%08llX.vp6", base.c_str(), (unsigned long long)off);
         const fs::path out = out_dir / out_name;
         n++;
-        if (same_size(out, size)) continue;
+        if (in_place(p, out, size)) continue;
         FILE* o = _wfopen((out.wstring() + L".part").c_str(), L"wb");
         if (!o) throw std::runtime_error("cannot write " + narrow(out.wstring()));
         _fseeki64(f, (long long)off, SEEK_SET);
@@ -491,7 +495,7 @@ void update_from_folder(const fs::path& src, const fs::path& update, const fs::p
             throw std::runtime_error(std::string("the update folder's ") + f.path +
                                      " is not the official 1.01 file (pick the .pkg instead?)");
         }
-        if (!same_size(to, f.size)) copy_file(from, to, p, p.frac, p.frac);
+        if (!in_place(p, to, f.size)) copy_file(from, to, p, p.frac, p.frac);
     }
     std::vector<fs::path> extra;
     uint64_t total = 0, done = 0;
@@ -1058,6 +1062,7 @@ void run_install(const InstallConfig& cfg, InstallProgress& p)
     const fs::path inst = cfg.install_dir, data = inst / "data";
     const bool iso = is_iso(cfg.game_src);
     p.steps = iso ? 5 : 4;
+    p.anew = cfg.anew;
     try {
         std::string info, err = check_game_source(cfg.game_src, &info);
         if (err.empty()) err = check_update_source(cfg.update_src, nullptr);
@@ -1087,6 +1092,7 @@ void run_install(const InstallConfig& cfg, InstallProgress& p)
         fs::create_directories(inst / "logs", ec);
         step_settings(cfg, disc_root, p);
         std::string mods_summary;
+        if (cfg.anew) fs::remove(data / "hdd0" / "composed.txt", ec);   // its links may be to the old files
         if (std::string e = compose_hdd0(cfg.install_dir, &mods_summary); !e.empty()) throw std::runtime_error(e);
         p.add_log("Game update folder assembled: " + mods_summary);
         p.frac = 1;

@@ -24,6 +24,8 @@ constexpr const char* kServer = "Legacy Connected";
 constexpr const char* kBind = "127.0.0.1";
 constexpr double kLoadShare = .9;       // the download's part of an update
 
+}  // namespace
+
 // The value of "key" in the flat JSON object of an lcconnect line: a string, or a number or
 // true as text; "" when it is missing.
 std::string field_of(const std::string& j, const char* key)
@@ -44,6 +46,7 @@ std::string field_of(const std::string& j, const char* key)
     return out;
 }
 
+namespace {
 // What the player reads for a code of lcconnect or the server.
 std::string words(const std::string& code)
 {
@@ -59,6 +62,9 @@ std::string words(const std::string& code)
     if (code == "only_code") return "This server needs a code.";
     return "That did not work. Try again.";
 }
+}  // namespace
+std::string App::words_for(const std::string& code) { return words(code); }
+namespace {
 bool about_account(const std::string& code) { return code == "signed_out" || code == "waiting" || code == "blocked"; }
 
 std::string season_name(int year)
@@ -129,6 +135,7 @@ void App::enter_home()
     version = package::installed(dir).version;
     online = ini.get("launcher", "online", server.empty() ? "0" : "1") == "1";
     load_video();
+    enter_settings();
     std::error_code ec;
     fs::create_directories(dir / "logs", ec);
     go(Page::Home, "play");
@@ -173,6 +180,8 @@ void App::answered()
     const std::string cmd = std::exchange(asked, ""), code = field_of(reply, "code");
     const bool in = field_of(reply, "linked") == "true";
     if (const std::string w = field_of(reply, "web"); !w.empty()) web = w;
+    if (const std::string b = field_of(reply, "server"); !b.empty()) base = b;
+    if (cmd != "status") look_known();          // the names in it have changed
     if (in) name = field_of(reply, "name");
     if (cmd == "signout") return;
     if (cmd == "status") {
@@ -181,12 +190,14 @@ void App::answered()
         if (!in) { name.clear(); sign_error = about_account(code) ? words(code) : ""; }
         if (naming) {
             if (in || code.empty() || about_account(code)) {
-                save("online", "server", server);
+                remember_server();
+                server_was.clear();
+                tab = Tab::Play;
                 if (in) go(Page::Home, "play");
                 else sign(Step::Choose, sign_error);
             } else {
                 sign_error = words(code);
-                server.clear();
+                server = server_was;
                 focus = "field";
             }
         } else if (to_sign) sign(Step::Choose, sign_error);
@@ -223,15 +234,21 @@ void App::sign(Step s, const std::string& error)
 
 void App::sign_out()
 {
+    leave_server();
+    ask("signout");
+}
+
+// Nothing of the server that was set goes on.
+void App::leave_server()
+{
     season.stop();
     newer.stop();
     load = update_load = -1;
-    update_there = getting = update_failed = false;
+    update_there = getting = update_failed = retry = false;
     link = Link::Out;
     name.clear();
     sign_error.clear();
     problem.clear();
-    ask("signout");
 }
 
 // ---- the launcher's update --------------------------------------------------------
@@ -259,19 +276,22 @@ void App::get_update()
     if (!helper(newer, { "launcher", "-load", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id }, "update.log")) newer_done();
 }
 
-// whats_new.txt: "<version> | <date>", then a line "- ..." for each thing that is new.
-void App::read_news()
+// whats_new.txt: "<version> | <date>", then a line "- ..." for each thing that is new. before:
+// the installed one, else what the server's update adds to it.
+void App::read_news(bool before)
 {
+    std::vector<Release>& news = before ? history : this->news;
     news.clear();
     const long have = atol(version.c_str());
-    std::ifstream f(dir / "data" / "launcher" / "whats_new.txt");
+    std::ifstream f(before ? dir / "whats_new.txt" : dir / "data" / "launcher" / "whats_new.txt");
     bool take = false;
     for (std::string l; std::getline(f, l);) {
         if (!l.empty() && l.back() == '\r') l.pop_back();
         if (l.rfind("- ", 0) == 0) { if (take) news.back().items.push_back(l.substr(2)); continue; }
         const size_t bar = l.find(" | ");
         if (bar == std::string::npos) continue;
-        take = atol(l.c_str()) > have;
+        if (before && news.size() == 20) break;
+        take = before || atol(l.c_str()) > have;
         if (take) news.push_back({ l.substr(0, bar), l.substr(bar + 3), {} });
     }
 }
@@ -297,7 +317,7 @@ void App::newer_done()
         link = Link::In;
         update_there = field_of(newer_reply, "update") == "true";
         if (update_there && got) { to_update = true; return; }
-        if (update_there) { newer_version = field_of(newer_reply, "version"); read_news(); return; }
+        if (update_there) { newer_version = field_of(newer_reply, "version"); read_news(false); return; }
         want_play = playing && online;
         if (online) get_season();
         return;
@@ -380,9 +400,10 @@ void App::prepare()
     job = Job::Prepare;
     work_error.clear();
     const std::wstring s = online ? (dir / "data" / "season").wstring() : L"";
-    worker = std::thread([this, s] {
+    worker = std::thread([this, s, where = online ? base : ""] {
         const std::wstring at = dir.wstring();
         std::ofstream log(dir / "logs" / (run + ".launcher.log"), std::ios::binary);
+        if (!where.empty()) log << "server: " << where << "\n";      // for the bug report
         std::string note;
         // The player's songs: without them the game still runs.
         songs_error = build_trax(at, &note);
@@ -444,19 +465,6 @@ void App::game_over(int code)
     look_up();
 }
 
-void App::report()
-{
-    if (busy()) return;
-    job = Job::Report;
-    work_error.clear();
-    worker = std::thread([this] {
-        std::wstring zip;
-        work_error = make_bug_report(dir.wstring(), "", &zip);
-        report_file = zip;
-        work_done = true;
-    });
-}
-
 void App::poll_home()
 {
     std::string l;
@@ -479,6 +487,7 @@ void App::poll_home()
     while (connection.line(l)) if (connecting && !l.empty()) connected(l);
     if (connection.ended(code) && connecting) { connecting = false; link = Link::Unreachable; }
     if (game_run.ended(code)) game_over(code);
+    poll_settings();
 }
 
 // ---- drawing ---------------------------------------------------------------------
@@ -632,10 +641,10 @@ void App::draw_play(ImVec2 o, ImVec2 size)
         if (!online && beside("again", "Try again", !starting && !busy())) get_update();
         if (!web.empty() && beside("site", "Open website")) SDL_OpenURL(web.c_str());
     } else if (crashed) {
-        if (beside("report", "Create bug report", !busy())) report();
+        if (beside("report", "Report a problem")) { tab = Tab::Help; jump("note"); }
     } else if (offer && !lost && !old) {
         if (!online && beside("update", "Update", !starting && !busy())) get_update();
-        if (!news.empty() && beside("news", "What's new", !starting)) go(Page::News, "update");
+        if (!news.empty() && beside("news", "What's new", !starting)) { past = false; go(Page::News, "update"); }
     }
 
     y -= 12 * S + 38 * S;
@@ -703,11 +712,23 @@ void App::draw_home(ImVec2 o, ImVec2 size)
         y += 40 * S;
     }
     const ImVec2 at = o + ImVec2(side, 0), in(size.x - side, size.y);
-    if (tab != Tab::Music) { view = View::Main; music_read = -1; }
+    if (tab == Tab::Music ? view == View::Servers : tab != Tab::Settings || view != View::Servers) view = View::Main;
+    if (tab != Tab::Music) music_read = -1;
+    if (tab != shown_tab) {
+        shown_tab = tab;
+        keys = false;
+        if (tab == Tab::Settings || tab == Tab::Help) enter_settings();
+    }
     zone(Area::Page);
     if (tab == Tab::Music) { draw_music(at, in); zone(Area::None); return; }
     if (tab == Tab::Play) { draw_play(at, in); zone(Area::None); return; }
     if (tab == Tab::Graphics) { draw_graphics(at, in); zone(Area::None); return; }
+    if (tab == Tab::Help) { draw_help(at, in); zone(Area::None); return; }
+    if (tab == Tab::Settings) {
+        if (view == View::Servers) draw_servers(at, in); else draw_settings(at, in);
+        zone(Area::None);
+        return;
+    }
     if (std::exchange(enter, false)) jump("old");
     // Until these pages are here the old launcher has them.
     text(at + ImVec2(40 * S, 28 * S), title, 26, C.text, Font::Bold);
@@ -718,9 +739,10 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     zone(Area::None);
 }
 
-// What is new since the installed version, newest first.
+// What is new since the installed version, or was up to it; newest first.
 void App::draw_news(ImVec2 o, ImVec2 size)
 {
+    const std::vector<Release>& news = past ? history : this->news;
     const float w = std::min(600 * S, size.x - 40 * S), pad = 32 * S, in = w - 2 * pad, item = in - 18 * S;
     float need = 0;
     for (const Release& r : news) {
@@ -754,10 +776,11 @@ void App::draw_news(ImVec2 o, ImVec2 size)
     ImGui::EndChild();
 
     const float half = (in - 12 * S) / 2, y = a.y + h - pad - 42 * S;
-    if (button("update", ImVec2(a.x + pad, y), ImVec2(half, 42 * S), "Update", Kind::Primary, !busy(), 15)) { go(Page::Home, "play"); get_update(); }
-    focus_on("update");
-    if (button("back", ImVec2(a.x + pad + half + 12 * S, y), ImVec2(half, 42 * S), "Back", Kind::Quiet, true, 15)
-        || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) go(Page::Home, "news");
+    if (!past && button("update", ImVec2(a.x + pad, y), ImVec2(half, 42 * S), "Update", Kind::Primary, !busy(), 15)) { go(Page::Home, "play"); get_update(); }
+    if (!past) focus_on("update");
+    const bool back = button("back", ImVec2(a.x + pad + (past ? 0 : half + 12 * S), y), ImVec2(past ? in : half, 42 * S), "Back", Kind::Quiet, true, 15);
+    focus_on("back");
+    if (back || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) go(Page::Home, "news");
 }
 
 // The keyboard for a controller, inside the card.
@@ -766,19 +789,20 @@ float App::draw_keys(ImVec2 at, float width)
     static const char* const kCode[] = { "ABCDEFGH", "JKMNPQRS", "TUVWXYZ2", "3456789", nullptr };
     static const char* const kName[] = { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm&'", nullptr };
     static const char* const kAddress[] = { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm.:", nullptr };
-    const bool title = page == Page::Home, code = !title && step == Step::Code;     // title: a playlist's name
+    static const char* const kText[] = { "1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.", nullptr };
+    const bool title = page == Page::Home, prose = title && tab == Tab::Help, code = !title && step == Step::Code;     // title: a playlist's name
     const int cols = code ? 8 : 10;
     const float gap = 6 * S, k = (width - gap * (cols - 1)) / cols, h = 36 * S;
     float y = at.y;
     int n = 0;
     bool wipe = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft);
-    for (const char* const* r = code ? kCode : title ? kName : kAddress; *r; r++, y += h + gap) {
+    for (const char* const* r = code ? kCode : prose ? kText : title ? kName : kAddress; *r; r++, y += h + gap) {
         int col = 0;
         auto left = [&](int i) { return at.x + std::round(i * (k + gap)); };
         for (const char* c = *r; *c; c++, col++) {
             const float x = left(col), kw = left(col + 1) - gap - x;
             const std::string id = "k" + std::to_string(n++);
-            if (button(id.c_str(), ImVec2(x, y), ImVec2(kw, h), std::string(1, *c), Kind::Quiet)) typed = code ? pairs(typed + *c) : typed + (title && (typed.empty() || typed.back() == ' ') ? (char)std::toupper(*c) : *c);
+            if (button(id.c_str(), ImVec2(x, y), ImVec2(kw, h), std::string(1, *c), Kind::Quiet)) typed = code ? pairs(typed + *c) : typed + (title && (typed.empty() || (prose ? typed.size() > 1 && typed.compare(typed.size() - 2, 2, ". ") == 0 : typed.back() == ' ')) ? (char)std::toupper(*c) : *c);
             focus_on(id.c_str());
         }
         if (!r[1] && button("wipe", ImVec2(left(col), y), ImVec2(at.x + width - left(col), h), "<", Kind::Quiet)) wipe = true;
@@ -853,13 +877,17 @@ void App::draw_sign(ImVec2 o, ImVec2 size)
             sign_error.clear();
             keys = false;
             if (code) ask("claim", { "-code", typed });
-            else { server = typed; web.clear(); link = Link::Checking; ask("status"); }
+            else { leave_server(); server = typed; web.clear(); base.clear(); link = Link::Checking; ask("status"); }
         }
         if (put("back", "Back", Kind::Quiet) || back) {
             if (asking) { account.stop(); asked.clear(); }
-            if (!code) server.clear();
             if (code) sign(Step::Choose);
-            else go(Page::Home, "play");
+            else {
+                server = server_was;
+                go(Page::Home, server.empty() ? "play" : "add");
+                if (!server.empty()) look_up();     // from the list of servers, which is there again
+                server_was.clear();
+            }
         }
         break;
     }

@@ -1,3 +1,8 @@
+1927 | 22 December 2026
+- Settings has its own page in the new launcher. You can keep several servers there and change between them.
+- Help has its own page, too. A problem report goes straight to the server you played on.
+- Repair writes the game files again. Saves, music and settings stay.
+
 1926 | 22 December 2026
 - Music has its own page in the new launcher: add songs and playlists there, or drop them on the window.
 - Renaming a playlist keeps what you chose in Custom Audio.

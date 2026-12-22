@@ -108,13 +108,13 @@ void App::show(View v, const std::string& first)
     music_read = -1;
 }
 
-bool App::music_locked() const { return busy() || want_play || connecting || to_update; }
+bool App::locked() const { return busy() || want_play || connecting || to_update; }
 
 // ---- the work ------------------------------------------------------------------
 
 void App::add_songs(const std::vector<std::pair<path, std::vector<path>>>& what)
 {
-    if (music_locked()) return;
+    if (locked()) return;
     music_error.clear();
     std::vector<std::pair<path, path>> files;       // from, folder
     for (const auto& [folder, from] : what)
@@ -148,7 +148,7 @@ void App::add_songs(const std::vector<std::pair<path, std::vector<path>>>& what)
 
 void App::pick_pack(const path& p)
 {
-    if (music_locked()) return;
+    if (locked()) return;
     music_error.clear();
     if (!is_audio_pack(p.wstring())) { music_error = "This is not an exported music file."; return; }
     pack = p;
@@ -159,7 +159,7 @@ void App::pick_pack(const path& p)
 
 void App::import_pack(bool choices)
 {
-    if (music_locked()) return;
+    if (locked()) return;
     show(View::Main, "import");
     job = Job::Import;
     work_error.clear();
@@ -174,7 +174,7 @@ void App::import_pack(bool choices)
 
 void App::export_pack()
 {
-    if (music_locked()) return;
+    if (locked()) return;
     std::vector<std::wstring> folders;
     for (size_t i = 0; i < scan.items.size(); i++) if (chosen[i]) folders.push_back(scan.items[i].folder);
     show(View::Main, "export");
@@ -200,7 +200,7 @@ void App::music_done()
 
 void App::remove_song(const path& p)
 {
-    if (music_locked()) return;
+    if (locked()) return;
     music_error = plat::recycle(p) ? "" : "This song could not be removed.";
     music_read = -1;
 }
@@ -264,7 +264,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
     ImGuiContext& g = *ImGui::GetCurrentContext();
     if (music_read < 0 || ImGui::GetTime() - music_read > 2) read_music();      // the folders may change outside, too
     // B and Escape lead from a view back to the page, and from there to the menu.
-    if (view != View::Main && area != Area::Menu && area != Area::Bar && !had_popup && g.OpenPopupStack.empty()
+    if (view != View::Main && (!ImGui::GetIO().NavVisible || (area != Area::Menu && area != Area::Bar)) && !had_popup && g.OpenPopupStack.empty()
         && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
         stepped_back = true;
         if (keys) { keys = false; jump("field"); }
@@ -366,7 +366,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
             ImGui::PopStyleVar(2);
             ImGui::PopStyleColor(2);
         }
-        if (gone >= 0 && !music_locked()) {
+        if (gone >= 0 && !locked()) {
             const bool with_keys = !ImGui::IsMouseReleased(0);
             remove_song(all[gone].file);
             focus = all.size() < 2 ? "add" : prefix + std::to_string(std::min(gone, (int)all.size() - 2));
@@ -391,7 +391,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
     const bool loose = now == View::List && list.folder == dir / "music";
     std::vector<B> top;
     if (!sub) {
-        top = { { "import", "Import", [&] { if (!music_locked()) choose(Pick::Pack); } } };
+        top = { { "import", "Import", [&] { if (!locked()) choose(Pick::Pack); } } };
         if (!trax.empty() || !lists.empty())
             top.push_back({ "export", "Export", [&] {
                 scan = scan_audio_pack(dir.wstring());
@@ -405,10 +405,10 @@ void App::draw_music(ImVec2 o, ImVec2 size)
                 show(View::Export, "x0");
             } });
     } else if (now == View::List) {
-        top = { { "add", "Add songs", [&] { if (!music_locked()) { add_to = list.folder; choose(Pick::Songs); } } } };
+        top = { { "add", "Add songs", [&] { if (!locked()) { add_to = list.folder; choose(Pick::Songs); } } } };
         if (!loose) {
-            top.push_back({ "rename", "Rename", [&] { if (!music_locked()) { naming_new = false; typed = list.name; music_error.clear(); show(View::Name, "field"); } } });
-            top.push_back({ "delete", "Delete", [&] { if (!music_locked()) { music_error.clear(); show(View::Delete, "no"); } } });
+            top.push_back({ "rename", "Rename", [&] { if (!locked()) { naming_new = false; typed = list.name; music_error.clear(); show(View::Name, "field"); } } });
+            top.push_back({ "delete", "Delete", [&] { if (!locked()) { music_error.clear(); show(View::Delete, "no"); } } });
         }
     }
     float used = 0;
@@ -430,7 +430,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
             text(a + ImVec2(0, (bh - measure(s, 14, Font::Bold).y) / 2), s, 14, C.text, Font::Bold);
             buttons(ImVec2(a.x + w, a.y), { b }, column);
         };
-        head(p, kTrax, { "add", "Add songs", [&] { if (!music_locked()) { add_to = trax_dir(); choose(Pick::Songs); } } }, 0);
+        head(p, kTrax, { "add", "Add songs", [&] { if (!locked()) { add_to = trax_dir(); choose(Pick::Songs); } } }, 0);
         ImVec2 q = p + ImVec2(0, bh + 10 * S);
         float h = song_rows(q, w, trax, "trax");
         if (target == trax_dir()) marked(q, q + ImVec2(w, h));
@@ -439,7 +439,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
 
         const int col = two ? 1 : 0;
         p = two ? p + ImVec2(w + gap, 0) : ImVec2(p.x, bottom + 24 * S);
-        head(p, "Custom Audio", { "new", "New playlist", [&] { if (!music_locked()) { naming_new = true; typed.clear(); music_error.clear(); show(View::Name, "field"); } } }, col);
+        head(p, "Custom Audio", { "new", "New playlist", [&] { if (!locked()) { naming_new = true; typed.clear(); music_error.clear(); show(View::Name, "field"); } } }, col);
         q = p + ImVec2(0, bh + 10 * S);
         const float rows = (float)std::max<size_t>(1, lists.size());
         panel(q, q + ImVec2(w, (rows + 1) * rh));
@@ -500,7 +500,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
         text(p, songs_text((int)songs.size()), 14, C.dim);
         p.y += 36 * S;
         const float bw = button_width("Delete");
-        if (button("yes", p, ImVec2(bw, bh), "Delete", Kind::Primary) && !music_locked()) {
+        if (button("yes", p, ImVec2(bw, bh), "Delete", Kind::Primary) && !locked()) {
             const bool gone = plat::recycle(list.folder);
             show(View::Main, "new");
             music_error = gone ? "" : "This playlist could not be deleted.";
@@ -579,5 +579,5 @@ void App::leave_view()
     music_error.clear();
     if (view == View::Name && !naming_new) show(View::List, "rename");
     else if (view == View::Delete) show(View::List, "delete");
-    else show(View::Main, view == View::Name ? "new" : view == View::Export ? "export" : view == View::Import ? "import" : at_list);
+    else show(View::Main, view == View::Servers ? "change" : view == View::Name ? "new" : view == View::Export ? "export" : view == View::Import ? "import" : at_list);
 }

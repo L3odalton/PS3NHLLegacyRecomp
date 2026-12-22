@@ -39,6 +39,7 @@ struct InstallConfig {
     std::wstring game_src;      // .iso file, or a folder holding PS3_GAME
     std::wstring update_src;    // the 1.01 update: a .pkg file, or a folder holding USRDIR\EBOOT.BIN
     std::wstring eboot_elf;     // dev: an already decrypted 1.01 ELF instead of decrypting
+    bool anew = false;          // a repair: files already in place are written again
 };
 
 struct ModInfo {
@@ -83,6 +84,7 @@ struct InstallProgress {
     std::atomic<int> step{ 0 }, steps{ 1 };
     std::atomic<double> frac{ 0 };       // of the current step
     std::atomic<bool> done{ false }, failed{ false }, cancel{ false };
+    bool anew = false;                   // InstallConfig::anew, for the steps
     std::mutex m;
     std::string label, log;              // guarded by m
     void set_label(const std::string& s) { std::lock_guard<std::mutex> l(m); label = s; }
