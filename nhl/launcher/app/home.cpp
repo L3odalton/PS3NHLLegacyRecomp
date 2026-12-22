@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <sstream>
 
 #include "../audio_pack.h"
 #include "../bug_report.h"
@@ -47,13 +48,14 @@ std::string field_of(const std::string& j, const char* key)
 }
 
 namespace {
+constexpr const char* kAgain = "Sign in again.";      // nothing went wrong, so not in red
 // What the player reads for a code of lcconnect or the server.
 std::string words(const std::string& code)
 {
     if (code == "wrong_code") return "This code is wrong or has expired.";
     if (code == "too_many") return "Too many attempts. Wait a minute.";
     if (code == "timeout") return "Sign-in timed out.";
-    if (code == "signed_out") return "This launcher was signed out.";
+    if (code == "signed_out") return kAgain;
     if (code == "waiting") return "An admin has to approve your account first.";
     if (code == "blocked") return "Your account is blocked.";
     if (code == "unreachable") return std::string(kServer) + " is not reachable.";
@@ -87,6 +89,15 @@ std::string stamp()
     return b;
 }
 
+// "1.2.3" to compare. The builds before 1.0 had one number only.
+std::vector<int> numbers(const std::string& version)
+{
+    std::vector<int> out;
+    std::istringstream s(version);
+    for (std::string n; std::getline(s, n, '.');) out.push_back(atoi(n.c_str()));
+    return out.size() > 1 ? out : std::vector<int>();
+}
+
 // "AB-CD-EF-GH-JK", as the website shows it.
 std::string pairs(const std::string& v)
 {
@@ -110,6 +121,12 @@ void App::save(const char* section, const char* key, const std::string& value)
     if (!ini.load(f)) return;
     ini.set(section, key, value);
     ini.save(f, kIniHead);
+}
+
+void App::installed()
+{
+    enter_home();
+    first_run = !server.empty() && online;
 }
 
 void App::enter_home()
@@ -188,11 +205,14 @@ void App::answered()
                 focus = "field";
             }
         } else if (to_sign) sign(Step::Choose, sign_error);
-        to_sign = false;
+        // The last step of the setup: signing in, unless this computer still is.
+        else if (first_run && link == Link::Out && !about_account(code)) { sign(Step::Browser); ask("link"); return; }
+        to_sign = first_run = false;
         if (link == Link::In) catch_up();
         return;
     }
     // link and claim
+    first_run = false;
     if (in) {
         link = Link::In;
         go(Page::Home, "play");
@@ -231,7 +251,7 @@ void App::leave_server()
     season.stop();
     newer.stop();
     load = update_load = -1;
-    update_there = getting = update_failed = retry = false;
+    update_there = season_there = getting = update_failed = retry = false;
     link = Link::Out;
     name.clear();
     sign_error.clear();
@@ -241,7 +261,7 @@ void App::leave_server()
 // ---- the launcher's update --------------------------------------------------------
 
 // Does the server have another build of the launcher and the game? The player is told and
-// decides; online there is no playing without it. If not, the season follows.
+// decides; online there is no playing without it. If not, the season follows the same way.
 void App::catch_up()
 {
     if (newer.on()) { quiet = false; return; }      // what it finds is wanted now
@@ -288,7 +308,6 @@ void App::read_news(bool before)
 {
     std::vector<Release>& news = before ? history : this->news;
     news.clear();
-    const long have = atol(version.c_str());
     std::ifstream f(before ? dir / "whats_new.txt" : dir / "data" / "launcher" / "whats_new.txt");
     bool take = false;
     for (std::string l; std::getline(f, l);) {
@@ -297,7 +316,7 @@ void App::read_news(bool before)
         const size_t bar = l.find(" | ");
         if (bar == std::string::npos) continue;
         if (before && news.size() == 20) break;
-        take = before || atol(l.c_str()) > have;
+        take = before || numbers(l.substr(0, bar)) > numbers(version);
         if (take) news.push_back({ l.substr(0, bar), l.substr(bar + 3), {} });
     }
 }
@@ -326,7 +345,7 @@ void App::newer_done()
         if (update_there && got) { to_update = true; return; }
         if (update_there) { newer_version = field_of(newer_reply, "version"); read_news(false); return; }
         want_play = playing && online;
-        if (online && !unseen) get_season();
+        if (online && !unseen) look_season();
         return;
     }
     if (unseen && !about_account(code)) return;     // the next look may work, and Play asks too
@@ -362,29 +381,43 @@ void App::update_over()
 
 // ---- the season ------------------------------------------------------------------
 
-void App::get_season()
+// Is the server's season here? The player loads another one with the big button.
+void App::look_season()
 {
     if (season.on()) return;
     problem.clear();
     season_reply.clear();
-    loaded = false;
     if (!helper(season, { "season", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "season") }, "season.log")) season_done();
+}
+
+void App::get_season()
+{
+    if (load >= 0) return;
+    season.stop();                  // a look that is still under way
+    problem.clear();
+    crashed = retry = false;
+    load = 0;
+    season_reply.clear();
+    if (!helper(season, { "season", "-load", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "season") }, "season.log")) season_done();
 }
 
 void App::season_done()
 {
-    load = -1;
-    const bool start = std::exchange(want_play, false) && !loaded;
+    const bool got = std::exchange(load, -1) >= 0;
+    const bool start = std::exchange(want_play, false);
     const std::string code = field_of(season_reply, "code");
     if (field_of(season_reply, "linked") == "true" && field_of(season_reply, "error").empty()) {
         link = Link::In;
         year = atoi(field_of(season_reply, "year").c_str());
+        season_there = field_of(season_reply, "update") == "true";
+        season_size = atof(field_of(season_reply, "size").c_str());
+        if (season_there) return;
         save("launcher", "season_from", server);
         mods_read = false;
         if (start && online) prepare();
         return;
     }
-    if (!turned_away(code, start)) { problem = code == "full" ? "The drive is full." : "The download failed."; retry = true; }
+    if (!turned_away(code, start)) { problem = code == "full" ? "The drive is full." : got ? "The download failed." : words(code); retry = true; }
 }
 
 // ---- playing ---------------------------------------------------------------------
@@ -460,6 +493,7 @@ void App::start_game()
     // Online the server decides: these win over nhl_settings.ini.
     if (online)
         s.env = { { "PS3_NET_REDIRECT", kBind }, { "PSNR_SERVER", kBind }, { "PS3_NET_ONLINE", "1" }, { "PS3_NP_ONLINE_ID", name },
+                  { "NHL_NET_FAST_POLL", "1000" /* µs: the game reads replies in small steps with long waits between */ },
                   { "NHL_GM_CONNECTED", "1" }, { "NHL_OT_REALTIME", "1" }, { "NHL_JERSEY_CAP", "1" },
                   { "NHL_TEAM32", "0" /* the season's own file turns it on */ }, { "NHL_STOCK_NAMES", "0" }, { "NHL_MORE_LEAGUES", "0" }, { "NHL_MORE_TEAMS", "0" } };
     // The server's roster offline needs none of the changes meant for the player's own.
@@ -492,7 +526,7 @@ void App::poll_home()
     while (season.line(l)) {
         if (l.empty()) continue;
         season_reply = l;
-        if (const std::string d = field_of(l, "done"); !d.empty()) { load = atof(d.c_str()); year = atoi(field_of(l, "year").c_str()); loaded = true; }
+        if (const std::string d = field_of(l, "done"); !d.empty()) { load = atof(d.c_str()); year = atoi(field_of(l, "year").c_str()); }
     }
     if (season.ended(code)) season_done();
     while (newer.line(l)) {
@@ -622,6 +656,16 @@ void App::columns_end()
     if (c < (int)columns.size() && r < (int)columns[at_column].size()) jump(columns[c][std::min(r, (int)columns[c].size() - 1)]);
 }
 
+namespace {
+std::string megabytes(double n)
+{
+    char b[32];
+    if (n >= 1e9) snprintf(b, sizeof b, "%.1f GB", n / 1e9);
+    else snprintf(b, sizeof b, "%.0f MB", std::max(1.0, n / 1e6));
+    return b;
+}
+}  // namespace
+
 void App::draw_play(ImVec2 o, ImVec2 size)
 {
     draw_photo(o, size);
@@ -633,16 +677,18 @@ void App::draw_play(ImVec2 o, ImVec2 size)
     const bool starting = (busy() && job == Job::Prepare) || connecting || want_play, loading = online && load >= 0;
     const bool lost = online && link == Link::Unreachable, old = online && link == Link::Old;
     const bool failed = update_failed && !problem.empty() && !updating, offer = update_there && !updating && !update_failed;
+    const bool fetch = online && season_there && !loading && !offer;
     const bool again = lost || (online && (failed || (retry && !problem.empty())));
 
-    const char* label = old ? "Open website" : again ? "Try again" : online && offer ? "Update" : starting && !loading ? "Starting" : "Play";
+    const char* label = old ? "Open website" : again ? "Try again" : online && offer ? "Update" : fetch ? "Download" : starting && !loading ? "Starting" : "Play";
     // Offline the game can be played while an update is loaded; it is put in place afterwards.
     const bool ready = !starting && !loading && !busy() && !placing && !(online && (updating || link == Link::Checking));
     if (button("play", ImVec2(x, y), ImVec2(w, 54 * S), label, Kind::Primary, ready, 19)) {
         if (old) SDL_OpenURL(web.c_str());
         else if (lost) look_up();
         else if (online && (failed || offer)) get_update();
-        else if (again) { retry = false; catch_up(); }
+        else if (fetch) get_season();
+        else if (again) { retry = false; season_there ? get_season() : catch_up(); }
         else play();
     }
     if (std::exchange(enter, false)) jump(ready ? "play" : starting || placing ? kItems[0].id : "mode");
@@ -687,6 +733,7 @@ void App::draw_play(ImVec2 o, ImVec2 size)
     else if (!problem.empty()) say = problem;
     else if (crashed) say = "The game crashed.";
     else if (offer) { say = "Version " + newer_version + " is available."; bad = false; }
+    else if (fetch) { say = "Season " + season_name(year) + ", " + megabytes(season_size); bad = false; }
     if (say.empty()) return;
     if (updating || loading) { y -= 26 * S; look::progress(ImVec2(x, y), w, done); y += 6 * S; }
     const float room = size.x - 80 * S;
@@ -878,7 +925,7 @@ void App::draw_sign(ImVec2 o, ImVec2 size)
         note = "Create one at " + (s == std::string::npos ? server : web.substr(s + 3)) + " under Account.";
     }
     if (note.empty() && now == Step::Server) note = "Ask the person who runs the server.";
-    if (!note.empty()) p.y += text(p, note, 13, sign_error.empty() ? C.dim : C.error, Font::Regular, in).y + 4 * S;
+    if (!note.empty()) p.y += text(p, note, 13, sign_error.empty() || sign_error == kAgain ? C.dim : C.error, Font::Regular, in).y + 4 * S;
     p.y += 10 * S;
 
     bool back = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
@@ -891,7 +938,15 @@ void App::draw_sign(ImVec2 o, ImVec2 size)
         if (back) { sign_error.clear(); go(Page::Home, "play"); }
         break;
     case Step::Browser:
-        if (put("cancel", "Cancel", Kind::Quiet) || back) { account.stop(); asked.clear(); sign(Step::Choose); }
+        if (put("cancel", first_run ? "Skip" : "Cancel", Kind::Quiet) || back) {
+            account.stop();
+            asked.clear();
+            if (std::exchange(first_run, false)) {      // not now: offline the game runs without an account
+                online = false;
+                save("launcher", "online", "0");
+                go(Page::Home, "play");
+            } else sign(Step::Choose);
+        }
         break;
     case Step::Code:
     case Step::Server: {

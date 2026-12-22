@@ -133,6 +133,7 @@ bool SDLCALL watch(void* p, SDL_Event* e)
 //   songs|pack|mod <path>         as if picked             drag <x> <y>, drop <x> <y> <path>
 //   mouse <down|move|up> <x> <y>
 //   type <text>                   played                    until the game has started and ended
+//   first                         as if just installed
 //   idle <seconds>                until the work ends      quit
 struct Script {
     std::ifstream f;
@@ -196,6 +197,7 @@ struct Script {
         }
         else if (c == "shot") shot = a;
         else if (c == "played") played = true;
+        else if (c == "first") app.installed();
         else if (c == "idle") until = SDL_GetTicks() + (Uint64)atoi(a.c_str()) * 1000;
         else if (c == "size") { int w = 0, h = 0; sscanf(a.c_str(), "%d %d", &w, &h); SDL_SetWindowSize(app.window, w, h); wait = 5; }
         else if (c == "click") {

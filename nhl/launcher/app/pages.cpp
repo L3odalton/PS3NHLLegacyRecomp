@@ -382,7 +382,7 @@ void App::poll()
     if (job == Job::Mods) { mods_done(); return; }
     if (job == Job::Report) { report_made(); return; }
     if (work_error.empty() && std::exchange(repairing, false)) go(Page::Home, "repair");
-    else if (work_error.empty()) enter_home();
+    else if (work_error.empty()) installed();
     else if (work_error == "cancelled") { work_error.clear(); check_dir(); go(Page::Setup, "install"); }
     else focus = "again";
 }

@@ -27,6 +27,16 @@ FetchContent_Declare(SDL3 URL ${SDL_ZIP} DOWNLOAD_EXTRACT_TIMESTAMP ON
     URL_HASH SHA256=9850235fa6c9e99631dbe6f30dd620e4fba2e9c879b551a8c479e505e9e3f617)
 FetchContent_MakeAvailable(SDL3)
 
+# The version is the one at the top of whats_new.txt, also in the file's properties.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS whats_new.txt)
+file(STRINGS whats_new.txt NEWS LIMIT_COUNT 1)
+if(NOT NEWS MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+) ")
+    message(FATAL_ERROR "whats_new.txt does not start with a version")
+endif()
+set(APP_VERSION ${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3})
+set(APP_VERSION_NUM ${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},0)
+configure_file(version.h.in version.h)
+
 set(UP ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(IMGUI ${UP}/third_party/imgui)
 add_library(launcher_parts STATIC
@@ -36,7 +46,7 @@ add_library(launcher_parts STATIC
     ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp
     ${IMGUI}/backends/imgui_impl_sdl3.cpp ${IMGUI}/backends/imgui_impl_sdlrenderer3.cpp
 )
-target_include_directories(launcher_parts PUBLIC ${IMGUI} ${UP}/third_party/miniz ${UP})
+target_include_directories(launcher_parts PUBLIC ${CMAKE_CURRENT_BINARY_DIR} ${IMGUI} ${UP}/third_party/miniz ${UP})
 target_compile_definitions(launcher_parts PUBLIC UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN IMGUI_DEFINE_MATH_OPERATORS)
 target_link_libraries(launcher_parts PUBLIC SDL3::SDL3-static bcrypt ole32 oleaut32 shell32 winhttp uuid advapi32 dwmapi dxgi windowscodecs)
 

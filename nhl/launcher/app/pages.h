@@ -66,6 +66,7 @@ struct App {
     void picked(Pick what, const path& p);
     void picked(Pick what, const std::vector<path>& all);
     void save_theme();
+    void installed();               // the setup is through: signing in is its last step
     bool busy() const { return worker.joinable(); }
     uint64_t look_every = 60000;    // a launcher left open asks for its update that often, in ms
     bool look_behind = false;       // also while another window is in front
@@ -118,7 +119,8 @@ private:
     std::string asked, reply;       // the question the account helper works on, its last line
     std::string season_reply, newer_reply;
     double load = -1;               // of the season; below 0: nothing is loading
-    bool loaded = false;            // this look at the season had to load it
+    bool season_there = false;      // the server has another season than the one here
+    double season_size = 0;         // what of it is still to load, in bytes
     double update_load = -1;        // of the launcher's update, the same way
 
     bool to_update = false;         // it is to be put in place as soon as nothing else works
@@ -142,7 +144,7 @@ private:
     bool steered = false;           // columns_end has dealt with this frame's direction
     bool zoned = false, had_popup = false;
     int year = 0;                   // the season on this computer, 0: none
-    bool want_play = false, connecting = false, crashed = false, retry = false, to_sign = false;
+    bool want_play = false, connecting = false, crashed = false, retry = false, to_sign = false, first_run = false;
     std::string problem;            // on the start page
     std::string run;                // the names of this game's logs
     path report_file;
@@ -262,6 +264,7 @@ private:
     void put_update();
     void update_over();
     bool turned_away(const std::string& code, bool playing);
+    void look_season();
     void get_season();
     void season_done();
     void play();

@@ -15,6 +15,7 @@ import argparse
 import glob
 import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -226,7 +227,7 @@ def version():
     """The number at the top of whats_new.txt, which the launcher shows its player."""
     with open(NEWS, encoding="utf-8") as f:
         number = f.readline().split("|")[0].strip()
-    if not number.isdigit():
+    if not re.fullmatch(r"\d+\.\d+\.\d+", number):
         sys.exit(f"{NEWS} does not start with a version")
     return number
 
