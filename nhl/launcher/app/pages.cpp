@@ -26,16 +26,37 @@ std::string gb(uint64_t n) { return std::to_string(n / kGB) + " GB"; }
 fs::path loaded_update() { std::error_code ec; return fs::temp_directory_path(ec) / "NHL Legacy update 1.01.pkg"; }
 std::string percent(double f) { return std::to_string((int)(std::clamp(f, 0.0, 1.0) * 100)) + "%"; }
 
-// The installer's messages in the page's words; what is not here is already short.
-std::string plain(const std::string& e)
+// The installer's messages name its files and formats; a player needs to know what to do.
+bool has(const std::string& e, const char* part) { return e.find(part) != std::string::npos; }
+
+std::string game_error(const std::string& e)
 {
-    if (e.find("still encrypted") != std::string::npos) return "This ISO is still encrypted. Decrypt it first.";
-    if (e.find("no PS3_GAME\\PARAM.SFO") != std::string::npos) return "This is not a PS3 game folder. Choose the folder that contains PS3_GAME.";
-    if (e.find("no PS3_GAME folder") != std::string::npos) return "This is not a PS3 game.";
-    if (e.rfind("This is update version ", 0) == 0) return "This is version " + e.substr(23, 5) + ". You need 01.01.";
-    if (e.rfind("This is not an NHL Legacy", 0) == 0) return "This update belongs to another game.";
-    if (const size_t p = e.find(" The port needs"); p != std::string::npos) return e.substr(0, p) + " You need NHL Legacy Edition.";
-    return e;
+    if (e.empty()) return e;
+    if (has(e, "still encrypted")) return "This ISO is encrypted. Decrypt it first.";
+    if (has(e, "This folder has no")) return "This is not a PS3 game. Choose the folder that contains PS3_GAME.";
+    if (const size_t p = e.find(" (BL"); e.rfind("This is ", 0) == 0 && p != std::string::npos)
+        return e.substr(0, p) + ". You need NHL Legacy Edition.";
+    if (has(e, "cannot open")) return "This file cannot be opened.";
+    if (has(e, "unreadable") || has(e, "read error") || has(e, "corrupt")) return "This copy is damaged or encrypted.";
+    return "This is not a PS3 game.";
+}
+
+std::string update_error(const std::string& e)
+{
+    if (e.empty()) return e;
+    if (has(e, "This is update version")) return "This is another version. You need 1.01.";
+    if (has(e, "This is not an NHL Legacy")) return "This update is for another game.";
+    if (has(e, "cannot open")) return "This file cannot be opened.";
+    if (has(e, "damaged") || has(e, "read error")) return "This file is damaged.";
+    return "This is not a PS3 update. Choose the .pkg file.";
+}
+
+std::string install_error(const std::string& e)
+{
+    std::string s = "Your copy of the game is damaged.";
+    if (has(e, "write") || has(e, "copy") || has(e, "finish") || has(e, "place")) s = "A file could not be written. Is the drive full?";
+    else if (has(e, "update") || has(e, "EBOOT")) s = "The update is damaged. Go back and choose it again.";
+    return s + " Details are in logs\\install.log.";
 }
 
 // Can this user write there? Asked at the nearest folder that exists.
@@ -133,7 +154,7 @@ void App::picked(Pick what, const path& p)
     case Pick::Iso:
     case Pick::GameFolder:
         game = {};
-        game.error = plain(check_game_source(p.wstring(), &info));
+        game.error = game_error(check_game_source(p.wstring(), &info));
         if (game.error.empty()) {
             game.src = p;
             game.found = info.find("Europe") != std::string::npos ? "European disc" : "US disc";
@@ -142,7 +163,7 @@ void App::picked(Pick what, const path& p)
         break;
     case Pick::Update:
         update = {};
-        update.error = plain(check_update_source(p.wstring(), &info));
+        update.error = update_error(check_update_source(p.wstring(), &info));
         if (update.error.empty()) { update.src = p; update.found = "Version 1.01"; }
         break;
     case Pick::Target: set_dir(p); break;
@@ -285,7 +306,7 @@ void App::install()
             std::ofstream(dir / "logs" / "install.log", std::ios::binary) << log;
             if (progress.failed) {
                 const size_t p = log.rfind("ERROR: ");
-                work_error = p == std::string::npos ? "cancelled" : plain(log.substr(p + 7, log.find('\n', p) - p - 7));
+                work_error = p == std::string::npos ? "cancelled" : install_error(log.substr(p + 7, log.find('\n', p) - p - 7));
             }
         }
         if (work_error.empty()) {
@@ -393,7 +414,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
             l = { { game.found, C.good } };
             b = { { "iso", "Change", Kind::Quiet, [this] { game = {}; check_dir(); focus = "iso"; } } };
         } else {
-            l = { game.error.empty() ? std::pair{ std::string("Your own PS3 game as a decrypted ISO or folder"), C.dim } : std::pair{ game.error, C.error } };
+            l = { game.error.empty() ? std::pair{ std::string("Decrypted ISO or folder"), C.dim } : std::pair{ game.error, C.error } };
             b = { { "iso", "Choose ISO", Kind::Quiet, [this] { choose(Pick::Iso); } }, { "folder", "Choose folder", Kind::Quiet, [this] { choose(Pick::GameFolder); } } };
         }
         y += row(at_y(), in, "NHL Legacy Edition", l, !game.src.empty(), b, true);
@@ -405,7 +426,7 @@ void App::draw_setup(ImVec2 o, ImVec2 size)
             l = { { update.found, C.good } };
             b = { { "pkg", "Change", Kind::Quiet, [this] { update = {}; focus = "load"; } } };
         } else {
-            l = { update.error.empty() ? std::pair{ std::string("95 MB, from Sony's server"), C.dim } : std::pair{ update.error, C.error } };
+            l = { update.error.empty() ? std::pair{ std::string("95 MB from Sony"), C.dim } : std::pair{ update.error, C.error } };
             b = { { "load", load_error.empty() || load_error == "cancelled" ? "Download" : "Try again", Kind::Primary, [this] { load_update(); focus = "pkg"; } },
                   { "pkg", "Choose file", Kind::Quiet, [this] { choose(Pick::Update); } } };
         }
