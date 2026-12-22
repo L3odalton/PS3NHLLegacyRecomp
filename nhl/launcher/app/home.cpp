@@ -257,9 +257,27 @@ void App::leave_server()
 // decides; online there is no playing without it. If not, the season follows.
 void App::catch_up()
 {
-    if (newer.on() || season.on() || to_update || (busy() && job == Job::Update)) return;
+    if (newer.on()) { quiet = false; return; }      // what it finds is wanted now
+    if (season.on() || to_update || (busy() && job == Job::Update)) return;
     problem.clear();
     update_failed = false;
+    ask_newer();
+}
+
+void App::look_again()
+{
+    const bool front = SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS, back = front && !in_front;
+    in_front = front;
+    const Uint64 since = SDL_GetTicks() - asked_newer;
+    if (!(front || look_behind) || !(since > look_every || (back && since > 5000))) return;
+    if (page != Page::Home || link != Link::In || waiting() || away || want_play || to_update || update_failed || retry) return;
+    quiet = true;
+    ask_newer();
+}
+
+void App::ask_newer()
+{
+    asked_newer = SDL_GetTicks();
     newer_reply.clear();
     if (!helper(newer, { "launcher", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id }, "update.log")) newer_done();
 }
@@ -268,6 +286,7 @@ void App::get_update()
 {
     if (getting || to_update || busy()) return;
     newer.stop();                   // a look that is still under way
+    quiet = false;
     problem.clear();
     crashed = update_failed = false;
     getting = true;
@@ -311,6 +330,7 @@ bool App::turned_away(const std::string& code, bool playing)
 void App::newer_done()
 {
     const bool got = std::exchange(getting, false), playing = std::exchange(want_play, false);
+    const bool unseen = std::exchange(quiet, false);
     update_load = -1;
     const std::string code = field_of(newer_reply, "code");
     if (field_of(newer_reply, "linked") == "true" && field_of(newer_reply, "error").empty()) {
@@ -319,9 +339,10 @@ void App::newer_done()
         if (update_there && got) { to_update = true; return; }
         if (update_there) { newer_version = field_of(newer_reply, "version"); read_news(false); return; }
         want_play = playing && online;
-        if (online) get_season();
+        if (online && !unseen) get_season();
         return;
     }
+    if (unseen && !about_account(code)) return;     // the next look may work, and Play asks too
     const bool told = turned_away(code, playing && online);
     if (got && !(told && online)) { update_failed = true; problem = code == "full" ? "The drive is full." : "The update failed."; }
     else if (!told && online) { retry = true; problem = words(code); }
@@ -488,6 +509,7 @@ void App::poll_home()
     if (connection.ended(code) && connecting) { connecting = false; link = Link::Unreachable; }
     if (game_run.ended(code)) game_over(code);
     poll_settings();
+    look_again();
 }
 
 // ---- drawing ---------------------------------------------------------------------

@@ -305,6 +305,8 @@ int main(int, char**)
         app.renderer = s.ren;
         app.start(args, exe);
 #ifdef LAUNCHER_TEST
+        app.look_every = 4000;
+        app.look_behind = true;     // a script runs behind other windows
         if (const char* f = SDL_getenv("LAUNCHER_SCRIPT")) g_script.f.open(plat::from_utf8(f));     // for the one an update starts
         for (size_t i = 0; i + 1 < args.size(); i++) if (args[i] == "--script") { g_script.f.close(); g_script.f.open(plat::from_utf8(args[i + 1])); }
 #endif

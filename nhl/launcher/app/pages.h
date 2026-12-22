@@ -65,6 +65,8 @@ struct App {
     void picked(Pick what, const std::vector<path>& all);
     void save_theme();
     bool busy() const { return worker.joinable(); }
+    uint64_t look_every = 60000;    // a launcher left open asks for its update that often, in ms
+    bool look_behind = false;       // also while another window is in front
     bool waiting() const { return busy() || reading || account.on() || season.on() || newer.on() || known.on() || forget.on() || mail.on() || connecting; }
 
 private:
@@ -120,6 +122,9 @@ private:
     bool update_failed = false;
     bool update_there = false;      // the server has another build; newer_version names it
     bool getting = false;           // the player wants it: the helper loads it
+    bool quiet = false;             // this look at it is one of look_again's
+    bool in_front = false;          // the window, when look_again last saw it
+    uint64_t asked_newer = 0;            // when the last look at it began
     std::string version, newer_version;
     struct Release { std::string version, date; std::vector<std::string> items; };
     std::vector<Release> news;      // since the version that is installed
@@ -223,6 +228,8 @@ private:
     void sign(Step s, const std::string& error = {});
     void sign_out();
     void catch_up();                // the launcher's update, then the season
+    void look_again();              // the same look at the update from time to time, unseen
+    void ask_newer();
     void newer_done();
     void get_update();
     void read_news(bool before);

@@ -1,3 +1,6 @@
+1928 | 22 December 2026
+- An update shows up while the launcher is open, too.
+
 1927 | 22 December 2026
 - Settings has its own page in the new launcher. You can keep several servers there and change between them.
 - Help has its own page, too. A problem report goes straight to the server you played on.
