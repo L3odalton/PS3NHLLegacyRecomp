@@ -354,6 +354,7 @@ int main(int, char**)
                 }
             }
             if (awake > 0) awake--;
+            if (app.turning()) awake = std::max(awake, 2);
 #ifdef LAUNCHER_TEST
             awake = 10;
             g_script.step(app);

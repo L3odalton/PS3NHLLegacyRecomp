@@ -704,6 +704,18 @@ void App::draw_play(ImVec2 o, ImVec2 size)
     text(ImVec2(x, y - 16 * S - measure(say, 14, Font::Regular, room).y), say, 14, bad ? IM_COL32(0xf1, 0xa1, 0xa3, 255) : IM_COL32(0xcc, 0xcc, 0xcc, 255), Font::Regular, room);
 }
 
+// What a window and those inside of it have drawn from that corner on, moved and see-through.
+static void fade(ImGuiWindow* w, int first, float alpha, ImVec2 by)
+{
+    for (int i = first; i < w->DrawList->VtxBuffer.Size; i++) {
+        ImDrawVert& v = w->DrawList->VtxBuffer[i];
+        v.pos = v.pos + by;
+        const ImU32 a = (ImU32)((v.col >> IM_COL32_A_SHIFT & 0xFF) * alpha);
+        v.col = (v.col & ~IM_COL32_A_MASK) | a << IM_COL32_A_SHIFT;
+    }
+    for (ImGuiWindow* c : w->DC.ChildWindows) fade(c, 0, alpha, by);
+}
+
 void App::draw_home(ImVec2 o, ImVec2 size)
 {
     const float side = 190 * S;
@@ -747,14 +759,31 @@ void App::draw_home(ImVec2 o, ImVec2 size)
         if (!grabbed.empty()) { grabbed.clear(); mods.swap(before_grab); }
         if (tab == Tab::Settings || tab == Tab::Help) enter_settings();
     }
+    // A page comes in from the side its menu row lies on, what is inside of one from the right.
+    if (tab != drawn_tab || view != drawn_view) {
+        turn = tab != drawn_tab ? ImVec2(0, tab > drawn_tab ? 1.0f : -1.0f) : ImVec2(view == View::Main ? -1.0f : 1.0f, 0);
+        turned = frame_start;
+        drawn_tab = tab;
+        drawn_view = view;
+    }
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    const int first = list->VtxBuffer.Size;
     zone(Area::Page);
-    if (tab == Tab::Music) { draw_music(at, in); zone(Area::None); return; }
-    if (tab == Tab::Play) { draw_play(at, in); zone(Area::None); return; }
-    if (tab == Tab::Graphics) { draw_graphics(at, in); zone(Area::None); return; }
-    if (tab == Tab::Mods) { draw_mods(at, in); zone(Area::None); return; }
-    if (tab == Tab::Help) { draw_help(at, in); zone(Area::None); return; }
-    if (view == View::Servers) draw_servers(at, in); else draw_settings(at, in);
+    switch (tab) {
+    case Tab::Play: draw_play(at, in); break;
+    case Tab::Graphics: draw_graphics(at, in); break;
+    case Tab::Music: draw_music(at, in); break;
+    case Tab::Mods: draw_mods(at, in); break;
+    case Tab::Help: draw_help(at, in); break;
+    case Tab::Settings: if (view == View::Servers) draw_servers(at, in); else draw_settings(at, in); break;
+    }
     zone(Area::None);
+    if (turning()) {
+        const float left = 1 - (float)(frame_start - turned) / kTurn, rest = left * left * left;
+        // The photo reaches the edges and has shades on it: it stays in place, under a cover that goes.
+        if (tab == Tab::Play) list->AddRectFilled(at, at + in, (C.bg & ~IM_COL32_A_MASK) | (ImU32)(255 * rest) << IM_COL32_A_SHIFT);
+        else fade(ImGui::GetCurrentWindow(), first, 1 - rest, turn * (16 * S * rest));
+    }
 }
 
 // What is new since the installed version, or was up to it; newest first.
@@ -934,14 +963,21 @@ float App::draw_account(ImVec2 right)
             const ImVec2 p = ImGui::GetCursorScreenPos(), row(200 * S, 40 * S);
             ImGui::Dummy(row);
             text(p + ImVec2(16 * S, (row.y - measure(name, 14).y) / 2), name, 14, C.text, Font::Bold);
-            const ImVec2 q = p + ImVec2(0, row.y);
-            ImGui::GetWindowDrawList()->AddLine(q, q + ImVec2(row.x, 0), C.line, S);
-            ImGui::SetCursorScreenPos(q);
-            const bool out = ImGui::InvisibleButton("out", row, ImGuiButtonFlags_EnableNav);
-            ImGui::SetItemDefaultFocus();
-            if (ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(q + ImVec2(S, S), q + row - ImVec2(S, S), C.hover, 7 * S, ImDrawFlags_RoundCornersBottom);
-            text(q + ImVec2(16 * S, (row.y - measure("Sign out", 14).y) / 2), "Sign out", 14, C.text);
-            if (out && !busy() && !connecting) { ImGui::CloseCurrentPopup(); sign_out(); }
+            ImVec2 q = p;
+            bool top = true;
+            auto entry = [&](const char* id, const char* label, bool last) {
+                q.y += row.y;
+                if (top) ImGui::GetWindowDrawList()->AddLine(q, q + ImVec2(row.x, 0), C.line, S);
+                ImGui::SetCursorScreenPos(q);
+                const bool hit = ImGui::InvisibleButton(id, row, ImGuiButtonFlags_EnableNav);
+                if (top) ImGui::SetItemDefaultFocus();
+                if (ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(q + ImVec2(S, S), q + row - ImVec2(S, S), C.hover, 7 * S, last ? ImDrawFlags_RoundCornersBottom : ImDrawFlags_RoundCornersNone);
+                text(q + ImVec2(16 * S, (row.y - measure(label, 14).y) / 2), label, 14, C.text);
+                top = false;
+                return hit;
+            };
+            if (const std::string& site = web.empty() ? base : web; !site.empty() && entry("site", "Open website", false)) { ImGui::CloseCurrentPopup(); SDL_OpenURL(site.c_str()); }
+            if (entry("out", "Sign out", true) && !busy() && !connecting) { ImGui::CloseCurrentPopup(); sign_out(); }
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar(2);

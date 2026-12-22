@@ -243,7 +243,6 @@ def main():
 
     say("Building the launcher")
     build("nhl\\launcher\\app", "nhl\\build_app", "Launcher", "eboot")
-    build("nhl\\launcher", "nhl\\build_launcher", "NHLLauncher")
     get_eboot(a.update)
     lift()
     say("Building the game, the first time about 15 to 30 minutes")
@@ -253,12 +252,11 @@ def main():
     program = os.path.join(ROOT, "nhl", "build_dist")
     os.makedirs(program, exist_ok=True)
     say("Building the connection helper")
-    run("go", "build", "-o", os.path.join(program, "lcconnect.exe"), "./cmd/lcconnect", cwd=os.path.abspath(a.server),
+    run("go", "build", "-trimpath", "-ldflags=-s -w", "-o", os.path.join(program, "lcconnect.exe"), "./cmd/lcconnect", cwd=os.path.abspath(a.server),
         env=os.environ | {"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"})
     get_parts(program)
     shutil.copy2(NEWS, program)
     shutil.copy2(os.path.join(ROOT, "nhl", "build", "NHLLegacy.exe"), program)
-    shutil.copy2(os.path.join(ROOT, "nhl", "build_launcher", "NHLLauncher.exe"), program)
 
     collect_shaders(program, a.game + installed_game())
 

@@ -11,6 +11,8 @@
 #include <thread>
 #include <vector>
 
+#include <SDL3/SDL_timer.h>
+
 #include "../audio_pack.h"
 #include "../installer.h"
 #include "child.h"
@@ -67,6 +69,7 @@ struct App {
     bool busy() const { return worker.joinable(); }
     uint64_t look_every = 60000;    // a launcher left open asks for its update that often, in ms
     bool look_behind = false;       // also while another window is in front
+    bool turning() const { return SDL_GetTicks() < turned + kTurn; }
     bool waiting() const { return busy() || reading || account.on() || season.on() || newer.on() || known.on() || forget.on() || mail.on() || connecting; }
 
 private:
@@ -215,6 +218,11 @@ private:
     bool intro = false, overtime = false, european = false;
     bool removable = false;                                 // the selection is on something X takes away
     Tab shown_tab = Tab::Play;
+    static constexpr uint64_t kTurn = 180;                  // ms a page takes to come in
+    Tab drawn_tab = Tab::Play;
+    View drawn_view = View::Main;
+    ImVec2 turn;                                            // where it comes from
+    uint64_t turned = 0;                                    // when the last one began
     enum class Mail { None, Packing, Sending, Sent };
     Mail mailing = Mail::None;
     std::string bug_note, report_error, last_server;        // last_server: base of the last game's

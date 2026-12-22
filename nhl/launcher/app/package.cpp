@@ -16,9 +16,10 @@ constexpr char kMark[] = "LCPACK01";
 constexpr const char* kList = "program_files.txt";
 constexpr const char* kBuild = "version.txt";
 constexpr const char* kNews = "whats_new.txt";
+constexpr const char* kKept = "kept.txt";      // in an update: the files that stay as they are, so they are not in it
 // What belongs to the program when it lies in a folder (and what goes into the package).
-const char* const kFiles[] = { "NHLLegacy.exe", "shaders.bin", "NHLLauncher.exe", "lcconnect.exe", "SDL3.dll", "msvcp140.dll",
-                               "vcruntime140.dll", "vcruntime140_1.dll", "README.txt", kBuild, kNews };
+const char* const kFiles[] = { "NHLLegacy.exe", "shaders.bin", "lcconnect.exe", "SDL3.dll", "msvcp140.dll",
+                               "vcruntime140.dll", "vcruntime140_1.dll", kBuild, kNews };
 const char* const kDirs[] = { "ffmpeg", "licenses", "tools/ealayer3" };
 
 struct Part { std::string name; uint64_t size; };
@@ -115,7 +116,8 @@ Source find(const fs::path& exe, const fs::path& folder)
     return s;
 }
 
-std::string install(const Source& s, const fs::path& dir, std::atomic<double>& frac, const std::atomic<bool>& cancel)
+namespace {
+std::string unpack(const Source& s, const fs::path& dir, std::atomic<double>& frac, const std::atomic<bool>& cancel, bool update)
 {
     if (!s.ok()) return "This download is not complete. Download it again.";
     std::error_code ec;
@@ -125,6 +127,7 @@ std::string install(const Source& s, const fs::path& dir, std::atomic<double>& f
     std::vector<Part> parts;
     mz_zip_archive zip = {};
     FILE* zf = nullptr;
+    std::string kept;
     struct Close { mz_zip_archive& z; FILE*& f; ~Close() { if (f) { mz_zip_reader_end(&z); fclose(f); } } } close{ zip, zf };
     if (s.zip_size) {
 #ifdef _WIN32
@@ -138,8 +141,11 @@ std::string install(const Source& s, const fs::path& dir, std::atomic<double>& f
         for (mz_uint i = 0; i < mz_zip_reader_get_num_files(&zip); i++) {
             mz_zip_archive_file_stat st;
             if (!mz_zip_reader_file_stat(&zip, i, &st) || !safe(st.m_filename)) return "The download is damaged. Download it again.";
-            parts.push_back({ st.m_filename, st.m_uncomp_size });
+            if (strcmp(st.m_filename, kKept)) { parts.push_back({ st.m_filename, st.m_uncomp_size }); continue; }
+            kept.resize((size_t)st.m_uncomp_size);
+            if (!mz_zip_reader_extract_to_mem(&zip, i, kept.data(), kept.size(), 0)) return "The download is damaged. Download it again.";
         }
+        if (!kept.empty() && !update) return "This download is not complete. Download it again.";
     } else {
         for (const char* n : kFiles)
             if (fs::is_regular_file(s.folder / n, ec)) parts.push_back({ n, fs::file_size(s.folder / n, ec) });
@@ -155,6 +161,7 @@ std::string install(const Source& s, const fs::path& dir, std::atomic<double>& f
     // The list first: a cancelled install can then be removed as well.
     std::string list = std::string(kLauncher) + "\n";
     for (const Part& p : parts) if (p.name.back() != '/') list += p.name + "\n";
+    list += kept;
     size_t at = 0;
     if (std::string e = write_file(dir / kList, list.size(), [&](char* b, size_t n) { memcpy(b, list.data() + at, n); at += n; return n; },
                                    [&](uint64_t) { return true; }); !e.empty()) return e;
@@ -182,6 +189,12 @@ std::string install(const Source& s, const fs::path& dir, std::atomic<double>& f
     frac = 1;
     return "";
 }
+}  // namespace
+
+std::string install(const Source& s, const fs::path& dir, std::atomic<double>& frac, const std::atomic<bool>& cancel)
+{
+    return unpack(s, dir, frac, cancel, false);
+}
 
 Build installed(const fs::path& dir)
 {
@@ -201,7 +214,7 @@ std::string update(const Source& s, const fs::path& dir, std::atomic<double>& fr
     fs::remove_all(fresh, ec);
     fs::remove_all(old, ec);
     if (fs::exists(old, ec)) return "The last update is still in use.";
-    if (std::string e = install(s, fresh, frac, cancel); !e.empty()) { fs::remove_all(fresh, ec); return e; }
+    if (std::string e = unpack(s, fresh, frac, cancel, true); !e.empty()) { fs::remove_all(fresh, ec); return e; }
 
     // Moving works for a program that runs, ours for one; writing over it does not.
     std::vector<fs::path> files = listed(fresh);
@@ -210,6 +223,12 @@ std::string update(const Source& s, const fs::path& dir, std::atomic<double>& fr
     files.push_back(kList);
     std::vector<fs::path> gone;
     for (const fs::path& f : before) if (std::find(files.begin(), files.end(), f) == files.end()) gone.push_back(f);
+    // What the update does not bring stays.
+    for (auto f = files.begin(); f != files.end();) {
+        if (fs::exists(fresh / *f, ec)) { ++f; continue; }
+        if (!fs::exists(dir / *f, ec)) { const std::string n = plat::utf8(*f); fs::remove_all(fresh, ec); return n + " is missing."; }
+        f = files.erase(f);
+    }
     // The build's name last: until then this counts as the old one and would be updated again.
     std::stable_partition(files.begin(), files.end(), [](const fs::path& f) { return f != kBuild; });
 

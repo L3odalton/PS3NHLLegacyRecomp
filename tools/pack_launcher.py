@@ -14,8 +14,8 @@ import shutil
 import struct
 import zipfile
 
-FILES = ["NHLLegacy.exe", "NHLLauncher.exe", "lcconnect.exe", "SDL3.dll",
-         "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "README.txt", "whats_new.txt", "shaders.bin"]
+FILES = ["NHLLegacy.exe", "lcconnect.exe", "SDL3.dll",
+         "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "whats_new.txt", "shaders.bin"]
 DIRS = ["ffmpeg", "licenses", "tools/ealayer3"]
 
 
