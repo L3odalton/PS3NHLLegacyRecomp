@@ -105,7 +105,7 @@ void App::start(const std::vector<std::string>& args, const path& exe)
         else if (args[i] == "--program" && i + 1 < args.size()) program = plat::from_utf8(args[++i]);
     }
     source = package::find(exe, program);
-    given = server_of(exe);
+    given = source.server;
     const path here = exe.parent_path();
     std::error_code ec;
     if (removing) go(Page::Remove, "remove");

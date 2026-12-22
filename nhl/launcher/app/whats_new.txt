@@ -1,3 +1,6 @@
+1931 | 22 December 2026
+- The download is called NHL Legacy.exe and knows its server, whatever you name it.
+
 1930 | 22 December 2026
 - Updates of the launcher and of the season only load what has changed.
 - The season is less than half the size to load, and the player pictures take 500 MB less on the drive.

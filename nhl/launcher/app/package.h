@@ -3,7 +3,8 @@
 //
 // The download is one exe: the launcher with the package (a zip of the program files)
 // behind it, then "LCPACK01" and the package's length (8 bytes, little endian). See
-// tools/pack_launcher.py. The installed launcher carries no package.
+// tools/pack_launcher.py. A server that hands it out puts its address behind that, then
+// "LCADDR01" and the address's length, so that nobody types it. The installed launcher carries no package.
 #pragma once
 #include <atomic>
 #include <filesystem>
@@ -20,6 +21,7 @@ struct Source {
     uint64_t exe_size = 0;     // without the package
     uint64_t zip_size = 0;     // 0: the program files lie in folder instead
     fs::path folder;
+    std::string server;        // the one the download came from
     bool ok() const { return zip_size || !folder.empty(); }
 };
 // folder overrides the search (the test build).

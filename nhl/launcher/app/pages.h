@@ -110,7 +110,7 @@ private:
     bool enter = false;             // the selection goes from the menu into the page
     bool jumping = false;           // focus is to be taken now, also with the keyboard
     SDL_Texture* photo = nullptr;
-    std::string given;              // the server in the download's name
+    std::string given;              // the server the download came from
     std::string server, web, name;  // as set, its website, the player
     bool online = false;
     Link link = Link::Out;
@@ -300,9 +300,6 @@ std::string field_of(const std::string& json, const char* key);
 
 std::string season_name(int year);              // "2026-27"
 ImGuiDir pressed_way();                          // the arrow or D-pad direction of this frame; Tab is none
-
-// The server named in the download's file name, or "".
-std::string server_of(const std::filesystem::path& exe);
 
 // Opens the system's own dialog; the answer comes back through App::picked.
 void system_dialog(SDL_Window* w, App::Pick what, const std::filesystem::path& from);

@@ -13,6 +13,7 @@
 namespace package {
 namespace {
 constexpr char kMark[] = "LCPACK01";
+constexpr char kAddress[] = "LCADDR01";
 constexpr const char* kList = "program_files.txt";
 constexpr const char* kBuild = "version.txt";
 constexpr const char* kNews = "whats_new.txt";
@@ -105,12 +106,21 @@ Source find(const fs::path& exe, const fs::path& folder)
     std::error_code ec;
     s.exe_size = fs::file_size(exe, ec);
     std::ifstream f(exe, std::ios::binary);
-    char tail[16] = {};
-    if (f && s.exe_size > 16 && f.seekg((std::streamoff)s.exe_size - 16) && f.read(tail, 16) && !memcmp(tail, kMark, 8)) {
+    // The length of what lies in front of a mark at the end, 0 without one.
+    auto behind = [&](const char* mark) -> uint64_t {
+        char tail[16];
+        if (!f || s.exe_size <= 16 || !f.seekg((std::streamoff)s.exe_size - 16) || !f.read(tail, 16) || memcmp(tail, mark, 8)) return 0;
         uint64_t n = 0;
         for (int i = 7; i >= 0; i--) n = n << 8 | (uint8_t)tail[8 + i];
-        if (n && n < s.exe_size - 16) { s.zip_size = n; s.exe_size -= 16 + n; }
+        return n < s.exe_size - 16 ? n : 0;
+    };
+    if (const uint64_t n = behind(kAddress); n && n <= 255) {
+        std::string at((size_t)n, 0);
+        s.exe_size -= 16 + n;
+        if (f.seekg((std::streamoff)s.exe_size) && f.read(at.data(), (std::streamsize)n) &&
+            at.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]") == std::string::npos) s.server = at;
     }
+    if (const uint64_t n = behind(kMark)) { s.zip_size = n; s.exe_size -= 16 + n; }
     const fs::path d = folder.empty() ? exe.parent_path() : folder;
     if (!s.zip_size && fs::exists(d / "NHLLegacy.exe", ec)) s.folder = d;
     return s;

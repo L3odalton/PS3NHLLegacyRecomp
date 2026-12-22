@@ -103,22 +103,6 @@ std::string pairs(const std::string& v)
 size_t letters(const std::string& v) { return v.size() - std::count(v.begin(), v.end(), '-'); }
 }  // namespace
 
-// "NHL Legacy (lc.example.org).exe": the website puts its own address into the download's
-// name, so nobody types it. '_' stands for the ':' of a port. A browser may add " (1)".
-std::string server_of(const fs::path& exe)
-{
-    const std::string n = plat::utf8(exe.stem());
-    for (size_t a = n.find('('); a != std::string::npos; a = n.find('(', a + 1)) {
-        const size_t b = n.find(')', a);
-        if (b == std::string::npos) break;
-        std::string s = n.substr(a + 1, b - a - 1);
-        std::replace(s.begin(), s.end(), '_', ':');
-        const bool safe = !s.empty() && s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:") == std::string::npos;
-        if (safe && (s.find('.') != std::string::npos || s.rfind("localhost", 0) == 0)) return s;
-    }
-    return "";
-}
-
 void App::save(const char* section, const char* key, const std::string& value)
 {
     const std::wstring f = (dir / "nhl_settings.ini").wstring();
