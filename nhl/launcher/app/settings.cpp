@@ -17,18 +17,6 @@ using namespace look;
 namespace fs = std::filesystem;
 
 namespace {
-// The start of s and "...", as wide as there is room.
-std::string cut(const std::string& s, float size, float width)
-{
-    if (measure(s, size).x <= width) return s;
-    size_t n = s.size();
-    while (n) {
-        do n--; while (n && ((unsigned char)s[n] & 0xC0) == 0x80);
-        if (measure(s.substr(0, n) + "...", size).x <= width) break;
-    }
-    return s.substr(0, n) + "...";
-}
-
 std::vector<std::string> split(const std::string& s)
 {
     std::vector<std::string> out;
@@ -88,6 +76,7 @@ void App::enter_settings()
     Ini ini;
     ini.load((dir / "nhl_settings.ini").wstring());
     intro = ini.get("game", "skip_intro", "0") != "1";
+    overtime = ini.get("game", "ot_realtime", "0") == "1";
     european = save_title_id(dir.wstring()) == kTitleIdEu;
     last_server = last_game_server(dir.wstring());
     if (mailing == Mail::Sent) mailing = Mail::None;
@@ -250,11 +239,15 @@ void App::draw_settings(ImVec2 o, ImVec2 size)
         if (server.empty() && servers.empty()) sign(Step::Server);
         else { look_known(); show(View::Servers, "add"); }
     }
-    c.open(ImVec2(left.x, c.p.y + 24 * S), "Game", Cards::kRow * S);
+    c.open(ImVec2(left.x, c.p.y + 24 * S), "Game", (online ? 1 : 2) * Cards::kRow * S);
     const ImVec2 box(116 * S, bh);
     bool skip = !intro;
     if (toggle("intro", c.next("Skip intro") - ImVec2(box.x, box.y / 2), box, &skip)) { intro = !skip; save("game", "skip_intro", skip ? "1" : "0"); }
     place("intro", column);
+    if (!online) {                  // online it is always on (start_game)
+        if (toggle("overtime", c.next("Overtime in real time") - ImVec2(box.x, box.y / 2), box, &overtime)) save("game", "ot_realtime", overtime ? "1" : "0");
+        place("overtime", column);
+    }
 
     column = two;
     float bottom = c.p.y;
@@ -327,9 +320,7 @@ void App::draw_servers(ImVec2 o, ImVec2 size)
         text(a + ImVec2(pad + 30 * S, 6 * S), cut(s.address, 14, tw), 14, C.text);
         text(a + ImVec2(pad + 30 * S, 27 * S), s.name.empty() ? "Not signed in" : cut(s.name, 12, tw), 12, C.dim);
         if (now) continue;
-        if (over) dl->AddRectFilled(x - ImVec2(14 * S, 14 * S), x + ImVec2(14 * S, 14 * S), C.hover, 4 * S);
-        dl->AddLine(x - ImVec2(4 * S, 4 * S), x + ImVec2(4 * S, 4 * S), C.dim, 1.2f * S);
-        dl->AddLine(x + ImVec2(-4 * S, 4 * S), x + ImVec2(4 * S, -4 * S), C.dim, 1.2f * S);
+        cross(x, over);
     }
     ImGui::SetCursorScreenPos(p + ImVec2(0, servers.size() * rh + 28 * S));
     ImGui::Dummy(ImVec2(1, 1));

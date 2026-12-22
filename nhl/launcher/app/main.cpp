@@ -130,7 +130,8 @@ bool SDLCALL watch(void* p, SDL_Event* e)
 //   game|update|dir <path>        as if picked             shot <file.bmp>
 //   size <w> <h>                  of the window             click <x> <y>, in CSS pixels
 //   key <name>                    of the keyboard, SDL's name
-//   songs|pack <path>             as if picked             drag <x> <y>, drop <x> <y> <path>
+//   songs|pack|mod <path>         as if picked             drag <x> <y>, drop <x> <y> <path>
+//   mouse <down|move|up> <x> <y>
 //   type <text>                   played                    until the game has started and ended
 //   idle <seconds>                until the work ends      quit
 struct Script {
@@ -185,6 +186,7 @@ struct Script {
         else if (c == "update") app.picked(App::Pick::Update, plat::from_utf8(a));
         else if (c == "dir") app.picked(App::Pick::Target, plat::from_utf8(a));
         else if (c == "songs" || c == "pack") app.picked(c == "pack" ? App::Pick::Pack : App::Pick::Songs, std::vector<std::filesystem::path>{ plat::from_utf8(a) });
+        else if (c == "mod") app.picked(App::Pick::Mod, std::vector<std::filesystem::path>{ plat::from_utf8(a) });
         else if (c == "drag" || c == "drop") {
             float x = 0, y = 0;
             int n = 0;
@@ -207,6 +209,21 @@ struct Script {
                 SDL_PushEvent(&e);
             }
             wait = 8;
+        } else if (c == "mouse") {              // down, move or up
+            char what[8] = {};
+            float x = 0, y = 0;
+            sscanf(a.c_str(), "%7s %f %f", what, &x, &y);
+            SDL_Event e = {};
+            e.type = SDL_EVENT_MOUSE_MOTION;
+            e.motion.windowID = SDL_GetWindowID(app.window); e.motion.x = x * look::S; e.motion.y = y * look::S;
+            SDL_PushEvent(&e);
+            if (what[0] != 'm') {
+                e = {};
+                e.type = what[0] == 'd' ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+                e.button.windowID = SDL_GetWindowID(app.window); e.button.button = SDL_BUTTON_LEFT; e.button.down = what[0] == 'd'; e.button.x = x * look::S; e.button.y = y * look::S;
+                SDL_PushEvent(&e);
+            }
+            wait = 6;
         } else if (c == "type") {
             static std::string t;
             t = a;
@@ -225,7 +242,8 @@ struct Script {
 void system_dialog(SDL_Window* w, App::Pick what, const std::filesystem::path& from)
 {
     static const SDL_DialogFileFilter iso[] = { { "PS3 ISO", "iso" }, { "All files", "*" } }, pkg[] = { { "PS3 update", "pkg" }, { "All files", "*" } },
-                                      songs[] = { { "Songs", "mp3;m4a;aac;mp4;wav;wma;flac" } }, pack[] = { { "Exported music", "nhlaudio;zip" } };
+                                      songs[] = { { "Songs", "mp3;m4a;aac;mp4;wav;wma;flac" } }, pack[] = { { "Exported music", "nhlaudio;zip" } },
+                                      mod[] = { { "Mods", "zip" }, { "All files", "*" } };
     static std::string start;       // the dialog reads it after this call has returned
     start = plat::utf8(from);
     auto answer = [](void* what, const char* const* files, int) {
@@ -243,6 +261,7 @@ void system_dialog(SDL_Window* w, App::Pick what, const std::filesystem::path& f
     else if (what == App::Pick::Update) SDL_ShowOpenFileDialog(answer, tag, w, pkg, 2, at, false);
     else if (what == App::Pick::Songs) SDL_ShowOpenFileDialog(answer, tag, w, songs, 1, at, true);
     else if (what == App::Pick::Pack) SDL_ShowOpenFileDialog(answer, tag, w, pack, 1, at, false);
+    else if (what == App::Pick::Mod) SDL_ShowOpenFileDialog(answer, tag, w, mod, 2, at, true);
     else SDL_ShowOpenFolderDialog(answer, tag, w, at, false);
 }
 

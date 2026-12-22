@@ -32,18 +32,6 @@ std::string lower(std::string s)
 std::string songs_text(int n) { return std::to_string(n) + (n == 1 ? " song" : " songs"); }
 std::string size_text(uint64_t bytes) { return std::to_string((bytes + (1 << 20) - 1) >> 20) + " MB"; }
 
-// The start of s and "...", as wide as there is room.
-std::string cut(const std::string& s, float size, float width)
-{
-    if (measure(s, size).x <= width) return s;
-    size_t n = s.size();
-    while (n) {
-        do n--; while (n && ((unsigned char)s[n] & 0xC0) == 0x80);
-        if (measure(s.substr(0, n) + "...", size).x <= width) break;
-    }
-    return s.substr(0, n) + "...";
-}
-
 std::vector<fs::path> songs_in(const fs::path& folder, bool trax)
 {
     std::vector<fs::path> out;
@@ -241,6 +229,7 @@ void App::dropped(const std::vector<path>& what)
 {
     const ImVec2 p = std::exchange(drag, ImVec2(-1, -1));
     if (page == Page::Setup) { for (const path& f : what) drop(f); return; }
+    if (page == Page::Home && tab == Tab::Mods) { if (view == View::Main) add_mods(what); return; }
     const path to = drop_target(p);
     if (to.empty() || what.empty()) return;
     std::vector<std::pair<path, std::vector<path>>> all = { { to, {} } };
@@ -342,9 +331,7 @@ void App::draw_music(ImVec2 o, ImVec2 size)
                 text(a + ImVec2(pad, 6 * S), cut(title, 14, tw), 14, C.text);
                 text(a + ImVec2(pad, 27 * S), cut(artist, 12, tw), 12, C.dim);
             }
-            if (over) dl->AddRectFilled(x - ImVec2(14 * S, 14 * S), x + ImVec2(14 * S, 14 * S), C.hover, 4 * S);
-            dl->AddLine(x - ImVec2(4 * S, 4 * S), x + ImVec2(4 * S, 4 * S), C.dim, 1.2f * S);
-            dl->AddLine(x + ImVec2(-4 * S, 4 * S), x + ImVec2(4 * S, -4 * S), C.dim, 1.2f * S);
+            cross(x, over);
 
             // A and Enter on a song: what can be done with it.
             const ImVec2 box(116 * S, 38 * S);

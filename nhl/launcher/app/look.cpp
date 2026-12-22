@@ -275,6 +275,25 @@ bool choice(const char* id, ImVec2 at, ImVec2 size, const char* a, const char* b
     return *first != was;
 }
 
+std::string cut(const std::string& s, float size, float width)
+{
+    if (measure(s, size).x <= width) return s;
+    size_t n = s.size();
+    while (n) {
+        do n--; while (n && ((unsigned char)s[n] & 0xC0) == 0x80);
+        if (measure(s.substr(0, n) + "...", size).x <= width) break;
+    }
+    return s.substr(0, n) + "...";
+}
+
+void cross(ImVec2 c, bool over)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (over) dl->AddRectFilled(c - ImVec2(14 * S, 14 * S), c + ImVec2(14 * S, 14 * S), C.hover, 4 * S);
+    dl->AddLine(c - ImVec2(4 * S, 4 * S), c + ImVec2(4 * S, 4 * S), C.dim, 1.2f * S);
+    dl->AddLine(c + ImVec2(-4 * S, 4 * S), c + ImVec2(4 * S, -4 * S), C.dim, 1.2f * S);
+}
+
 bool toggle(const char* id, ImVec2 at, ImVec2 room, bool* v)
 {
     const ImVec2 size(40 * S, 20 * S);

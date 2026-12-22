@@ -76,6 +76,12 @@ std::string compose_hdd0(const std::wstring& install_dir, std::string* summary, 
 // active source in the save slot the game auto-loads at boot; "" or an error.
 std::string active_roster(const std::wstring& install_dir);
 void set_active_roster(const std::wstring& install_dir, const std::string& mod);
+// [NHL-LC] The server's roster, played offline: [launcher] roster = kServerRoster. The season that
+// was last loaded (data\season) then lies under the player's mods, and its roster is a source of
+// its own, so that what is changed in it offline never gets into an online game.
+constexpr const char* kServerRoster = ":server";    // no mod's folder can have that name
+bool has_server_roster(const std::wstring& install_dir);
+int season_year(const std::wstring& mod_dir);       // the "year = 2026" of its USRDIR\season\season.txt, 0: none
 // [NHL-LC] season: that folder's roster instead, as a source of its own (what the player had
 // comes back without it).
 std::string apply_roster(const std::wstring& install_dir, std::string* summary, const std::wstring& season = L"");

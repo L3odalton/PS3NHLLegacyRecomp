@@ -23,6 +23,8 @@ ImVec2 measure(const std::string& s, float size, Font f = Font::Regular, float w
 ImVec2 text(ImVec2 at, const std::string& s, float size, ImU32 col, Font f = Font::Regular, float wrap = 0);
 std::string shorten(const std::string& s, float size, float width);   // "C:\Users\...\NHL Legacy"
 
+std::string cut(const std::string& s, float size, float width);       // its start and "..."
+
 enum class Kind { Primary, Quiet };
 float button_width(const std::string& label);
 bool button(const char* id, ImVec2 at, ImVec2 size, const std::string& label, Kind kind, bool enabled = true, float text_size = 14);
@@ -30,6 +32,7 @@ bool check(const char* id, ImVec2 at, const std::string& label, bool* v);
 float check_width(const std::string& label);
 void panel(ImVec2 a, ImVec2 b);
 void progress(ImVec2 at, float width, double frac);
+void cross(ImVec2 center, bool over);              // the X that takes something out of a list
 void tick(ImVec2 at, float size, ImU32 col);
 enum class Icon { Sun, Moon, Minimize, Maximize, Restore, Close, Folder, File, Drive, Play, Screen, Music, Shield, Gear, Info };
 void icon(Icon i, ImVec2 center, ImU32 col);

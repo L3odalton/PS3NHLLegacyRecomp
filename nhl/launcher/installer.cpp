@@ -675,9 +675,9 @@ bool install_complete(const std::wstring& install_dir)
 }
 
 // [NHL-LC] The "year = 2026" line of a mod's season file (the game reads the rest, nhl_t32_roster.cpp).
-static int season_year(const fs::path& file)
+int season_year(const std::wstring& mod_dir)
 {
-    FILE* f = _wfopen(file.c_str(), L"rb");
+    FILE* f = _wfopen((fs::path(mod_dir) / "USRDIR" / "season" / "season.txt").c_str(), L"rb");
     if (!f) return 0;
     char line[256];
     int year = 0;
@@ -702,7 +702,7 @@ std::vector<ModInfo> list_mods(const std::wstring& install_dir)
             if (f->is_regular_file(ec)) m.files++;
         m.enabled = ini.get("mods", m.name, "1") != "0";
         m.roster = fs::is_regular_file(it->path() / "roster" / "SYS-DATA", ec);
-        m.season = season_year(it->path() / "USRDIR" / "season" / "season.txt");
+        m.season = season_year(it->path().wstring());
         out.push_back(std::move(m));
     }
     // Load order: [launcher] mod_order first, then the rest alphabetically.
@@ -765,6 +765,8 @@ std::string compose_hdd0(const std::wstring& install_dir, std::string* summary, 
     struct File { fs::path rel, src; uintmax_t size = 0; fs::file_time_type time; };
     std::map<std::wstring, File> want;
     int from_mods = 0;
+    const bool under = season.empty() && active_roster(install_dir) == kServerRoster && has_server_roster(install_dir);
+    bool season_set = false;            // the server's is in: a mod does not bring another one
     auto key_of = [](const fs::path& rel) {
         std::wstring key = rel.generic_wstring();
         CharLowerBuffW(key.data(), (DWORD)key.size());
@@ -776,12 +778,14 @@ std::string compose_hdd0(const std::wstring& install_dir, std::string* summary, 
             const fs::path rel = it->path().lexically_relative(root);
             const std::wstring key = key_of(rel);
             if (mod && key.rfind(L"roster/", 0) == 0) continue;   // a mod's roster is a save, not a game file (apply_roster)
+            if (season_set && key.rfind(L"usrdir/season/", 0) == 0) continue;
             want[key] = { rel, it->path(), it->file_size(ec), it->last_write_time(ec) };
             from_mods += mod;
         }
     };
     add_tree(update, false);
     if (!season.empty()) add_tree(season, true);
+    if (under) { add_tree(inst / "data" / "season", true); season_set = true; }
     const std::vector<ModInfo> mods = season.empty() ? list_mods(install_dir) : std::vector<ModInfo>();
     for (auto m = mods.rbegin(); m != mods.rend(); ++m)   // bottom of the list first: the top one wins
         if (m->enabled) add_tree(inst / "mods" / fs::path(widen(m->name)), true);
@@ -877,6 +881,12 @@ std::string active_roster(const std::wstring& install_dir)
     return ini.get("launcher", "roster");
 }
 
+bool has_server_roster(const std::wstring& install_dir)
+{
+    std::error_code ec;
+    return fs::is_regular_file(fs::path(install_dir) / "data" / "season" / "roster" / "SYS-DATA", ec);
+}
+
 void set_active_roster(const std::wstring& install_dir, const std::string& mod)
 {
     const fs::path ini_path = fs::path(install_dir) / "nhl_settings.ini";
@@ -916,7 +926,7 @@ bool write_text(const fs::path& f, const std::string& s)
 }
 
 constexpr const char* kSeasonRoster = ":season";   // [NHL-LC] the server's; no mod's folder can have that name
-std::wstring roster_key(const std::string& src) { return src.empty() ? L"_own" : src == kSeasonRoster ? L"_season" : L"mod-" + widen(src); }
+std::wstring roster_key(const std::string& src) { return src.empty() ? L"_own" : src == kSeasonRoster ? L"_season" : src == kServerRoster ? L"_server" : L"mod-" + widen(src); }
 
 // Builds savedata\<title>0200 from mods\<mod>\roster: SYS-DATA, a PARAM.SFO like the
 // game writes (ps3_psf_build), the mod's ICON0.PNG or the profile save's. title =
@@ -1008,8 +1018,8 @@ std::string apply_roster(const std::wstring& install_dir, std::string* summary, 
     const std::wstring roster_prefix = widen(title + "02"), mod_save = widen(title + "0200");
 
     std::string want = season.empty() ? active_roster(install_dir) : kSeasonRoster;
-    const fs::path mod_roster = (season.empty() ? inst / "mods" / fs::path(widen(want)) : fs::path(season)) / "roster";
-    const std::string shown = season.empty() ? want : "Legacy Connected";   // the save's name in the game
+    const fs::path mod_roster = (!season.empty() ? fs::path(season) : want == kServerRoster ? inst / "data" / "season" : inst / "mods" / fs::path(widen(want))) / "roster";
+    const std::string shown = season.empty() && want != kServerRoster ? want : "Legacy Connected";   // the save's name in the game
     if (!want.empty() && !fs::is_regular_file(mod_roster / "SYS-DATA", ec)) {
         if (summary) *summary = "roster of '" + want + "' not found, using your own";
         want.clear();

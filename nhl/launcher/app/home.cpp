@@ -67,12 +67,14 @@ std::string App::words_for(const std::string& code) { return words(code); }
 namespace {
 bool about_account(const std::string& code) { return code == "signed_out" || code == "waiting" || code == "blocked"; }
 
+}  // namespace
 std::string season_name(int year)
 {
     char b[16];
     snprintf(b, sizeof b, "%d-%02d", year, (year + 1) % 100);
     return b;
 }
+namespace {
 
 std::string stamp()
 {
@@ -135,6 +137,7 @@ void App::enter_home()
     version = package::installed(dir).version;
     online = ini.get("launcher", "online", server.empty() ? "0" : "1") == "1";
     load_video();
+    mods_read = false;
     enter_settings();
     std::error_code ec;
     fs::create_directories(dir / "logs", ec);
@@ -392,6 +395,8 @@ void App::season_done()
     if (field_of(season_reply, "linked") == "true" && field_of(season_reply, "error").empty()) {
         link = Link::In;
         year = atoi(field_of(season_reply, "year").c_str());
+        save("launcher", "season_from", server);
+        mods_read = false;
         if (start && online) prepare();
         return;
     }
@@ -413,7 +418,7 @@ void App::play()
 }
 
 // The game's update folder and roster are put together anew: online from the server's season
-// alone, offline from the player's own mods.
+// alone, offline from the player's own mods and the roster chosen there.
 void App::prepare()
 {
     if (busy()) return;
@@ -473,6 +478,9 @@ void App::start_game()
         s.env = { { "PS3_NET_REDIRECT", kBind }, { "PSNR_SERVER", kBind }, { "PS3_NET_ONLINE", "1" }, { "PS3_NP_ONLINE_ID", name },
                   { "NHL_GM_CONNECTED", "1" }, { "NHL_OT_REALTIME", "1" }, { "NHL_JERSEY_CAP", "1" },
                   { "NHL_TEAM32", "0" /* the season's own file turns it on */ }, { "NHL_STOCK_NAMES", "0" }, { "NHL_MORE_LEAGUES", "0" }, { "NHL_MORE_TEAMS", "0" } };
+    // The server's roster offline needs none of the changes meant for the player's own.
+    else if (active_roster(dir.wstring()) == kServerRoster && has_server_roster(dir.wstring()))
+        s.env = { { "NHL_TEAM32", "0" }, { "NHL_STOCK_NAMES", "0" }, { "NHL_MORE_LEAGUES", "0" }, { "NHL_MORE_TEAMS", "0" } };
     if (!game_run.start(s)) { problem = "NHLLegacy.exe is missing. Install the game again."; connection.stop(); return; }
     away = true;
 }
@@ -538,16 +546,15 @@ namespace {
 struct Item { App::Tab tab; const char* id; const char* label; Icon icon; bool offline; };
 constexpr Item kItems[] = { { App::Tab::Play, "t0", "Play", Icon::Play, false }, { App::Tab::Graphics, "t1", "Graphics", Icon::Screen, false },
                             { App::Tab::Music, "t2", "Music", Icon::Music, false }, { App::Tab::Mods, "t3", "Mods", Icon::Folder, true },
-                            { App::Tab::Patches, "t4", "Game patches", Icon::Shield, true }, { App::Tab::Settings, "t5", "Settings", Icon::Gear, false },
-                            { App::Tab::Help, "t6", "Help", Icon::Info, false } };
+                            { App::Tab::Settings, "t4", "Settings", Icon::Gear, false },
+                            { App::Tab::Help, "t5", "Help", Icon::Info, false } };
+}  // namespace
 
-// The arrow or D-pad direction asked for in this frame; Tab is none.
 ImGuiDir pressed_way()
 {
     const ImGuiContext& g = *ImGui::GetCurrentContext();
     return g.NavMoveSubmitted ? g.NavMoveDir : ImGuiDir_None;
 }
-}  // namespace
 
 void App::zone(Area a)
 {
@@ -714,7 +721,6 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     }
     ImGui::GetWindowDrawList()->AddRectFilled(o, o + ImVec2(side, size.y), C.side);
     float y = o.y + 10 * S;
-    const char* title = "";
     zone(Area::Menu);
     for (const Item& i : kItems) {
         if (i.offline && online) { if (tab == i.tab) tab = Tab::Play; continue; }
@@ -730,34 +736,24 @@ void App::draw_home(ImVec2 o, ImVec2 size)
             focus.clear();          // no button that was still to get it takes it now
         }
         focus_on(i.id);
-        if (tab == i.tab) title = i.label;
         y += 40 * S;
     }
     const ImVec2 at = o + ImVec2(side, 0), in(size.x - side, size.y);
-    if (tab == Tab::Music ? view == View::Servers : tab != Tab::Settings || view != View::Servers) view = View::Main;
+    if (tab == Tab::Music ? view == View::Servers || view == View::RemoveMod : view != (tab == Tab::Settings ? View::Servers : tab == Tab::Mods ? View::RemoveMod : View::Main)) view = View::Main;
     if (tab != Tab::Music) music_read = -1;
     if (tab != shown_tab) {
         shown_tab = tab;
         keys = false;
+        if (!grabbed.empty()) { grabbed.clear(); mods.swap(before_grab); }
         if (tab == Tab::Settings || tab == Tab::Help) enter_settings();
     }
     zone(Area::Page);
     if (tab == Tab::Music) { draw_music(at, in); zone(Area::None); return; }
     if (tab == Tab::Play) { draw_play(at, in); zone(Area::None); return; }
     if (tab == Tab::Graphics) { draw_graphics(at, in); zone(Area::None); return; }
+    if (tab == Tab::Mods) { draw_mods(at, in); zone(Area::None); return; }
     if (tab == Tab::Help) { draw_help(at, in); zone(Area::None); return; }
-    if (tab == Tab::Settings) {
-        if (view == View::Servers) draw_servers(at, in); else draw_settings(at, in);
-        zone(Area::None);
-        return;
-    }
-    if (std::exchange(enter, false)) jump("old");
-    // Until these pages are here the old launcher has them.
-    text(at + ImVec2(40 * S, 28 * S), title, 26, C.text, Font::Bold);
-    text(at + ImVec2(40 * S, 72 * S), "Still in the old launcher.", 14, C.dim);
-    const std::string t = "Open the old launcher";
-    if (button("old", at + ImVec2(40 * S, 104 * S), ImVec2(button_width(t), 40 * S), t, Kind::Primary) && plat::start(dir / "NHLLauncher.exe", {}, dir)) quit = true;
-    focus_on("old");
+    if (view == View::Servers) draw_servers(at, in); else draw_settings(at, in);
     zone(Area::None);
 }
 

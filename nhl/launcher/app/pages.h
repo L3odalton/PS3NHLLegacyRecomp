@@ -1,7 +1,7 @@
 // The launcher's pages: setting the game up, the installation and the removal (pages.cpp),
 // the start page, the sign-in and the way into the game (home.cpp), the graphics
-// (graphics.cpp), the music (music.cpp), the settings and the help (settings.cpp). Mods and
-// patches are still in the old launcher.
+// (graphics.cpp), the music (music.cpp), the mods and the roster (mods.cpp), the settings and
+// the help (settings.cpp).
 #pragma once
 #include <atomic>
 #include <functional>
@@ -26,8 +26,8 @@ struct SDL_Texture;
 struct App {
     using path = std::filesystem::path;
     enum class Page { Setup, Browse, Installing, Home, SignIn, News, Remove, Removed };
-    enum class Tab { Play, Graphics, Music, Mods, Patches, Settings, Help };
-    enum class Pick { Iso, GameFolder, Update, Target, Songs, Pack };
+    enum class Tab { Play, Graphics, Music, Mods, Settings, Help };
+    enum class Pick { Iso, GameFolder, Update, Target, Songs, Pack, Mod, ModFolder };
 
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
@@ -83,7 +83,7 @@ private:
     bool repairing = false;         // the setup writes the game files of dir again
     bool menu = true, desktop = false;
     // the work in the background
-    enum class Job { Install, Remove, Prepare, Report, Update, Songs, Import, Export };
+    enum class Job { Install, Remove, Prepare, Report, Update, Songs, Import, Export, Mods };
     Job job = Job::Install;
     std::thread worker;
     InstallProgress progress;
@@ -153,7 +153,7 @@ private:
     void draw_graphics(ImVec2 at, ImVec2 size);
 
     // the page Music
-    enum class View { Main, List, Name, Delete, Export, Import, Servers };   // Servers: of Settings
+    enum class View { Main, List, Name, Delete, Export, Import, Servers, RemoveMod };    // Servers: of Settings, RemoveMod: of Mods
     struct Song { path file; std::string key; };    // key: of its details
     struct Playlist { path folder; std::string name; int songs = 0; };
     View view = View::Main;
@@ -190,13 +190,30 @@ private:
     void drop(const path& p);       // during the setup
     void draw_music(ImVec2 at, ImVec2 size);
 
+    // the page Mods
+    std::vector<ModInfo> mods, before_grab;         // before_grab: their order until then
+    bool mods_read = false;
+    std::string roster, season_from;                // "": the player's own, kServerRoster, or a mod's name
+    std::string grabbed, doomed, mods_error;        // names; grabbed: up and down move it
+    bool server_there = false, fewer_teams = false;
+    int server_year = 0, own_season = 0;            // own_season 0: the game as it was, with 30 teams
+    void read_mods();
+    int brought_season() const;
+    void change_mods(const std::function<void()>& what);
+    void set_mod(ModInfo& m, bool on);
+    void choose_roster(const std::string& r);
+    void save_order();
+    void add_mods(const std::vector<path>& what);
+    void mods_done();
+    void draw_mods(ImVec2 at, ImVec2 size);
+
     // the pages Settings and Help
     struct Server { std::string address, base, name; };     // base: its URL; name: the player there
     std::vector<Server> servers, looked;                    // looked: while the helper lists them
     std::string base;                                       // of the server that is set
     std::string server_was;                                 // while another one is being added
-    bool intro = false, european = false;
-    bool removable = false;                                 // the selection is on a server that can go
+    bool intro = false, overtime = false, european = false;
+    bool removable = false;                                 // the selection is on something X takes away
     Tab shown_tab = Tab::Play;
     enum class Mail { None, Packing, Sending, Sent };
     Mail mailing = Mail::None;
@@ -272,6 +289,9 @@ private:
 
 // A value of a line lcconnect prints, "" when it is missing.
 std::string field_of(const std::string& json, const char* key);
+
+std::string season_name(int year);              // "2026-27"
+ImGuiDir pressed_way();                          // the arrow or D-pad direction of this frame; Tab is none
 
 // The server named in the download's file name, or "".
 std::string server_of(const std::filesystem::path& exe);
