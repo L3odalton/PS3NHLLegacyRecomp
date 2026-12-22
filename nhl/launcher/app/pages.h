@@ -29,7 +29,7 @@ struct App {
     using path = std::filesystem::path;
     enum class Page { Setup, Browse, Installing, Home, SignIn, News, Remove, Removed };
     enum class Tab { Play, Graphics, Music, Mods, Settings, Help };
-    enum class Pick { Iso, GameFolder, Update, Target, Songs, Pack, Mod, ModFolder };
+    enum class Pick { Iso, GameFolder, Update, Target, Songs, Pack, Mod };
 
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
@@ -194,17 +194,17 @@ private:
     void draw_music(ImVec2 at, ImVec2 size);
 
     // the page Mods
-    std::vector<ModInfo> mods, before_grab;         // before_grab: their order until then
+    std::vector<ModInfo> mods;                      // the folders: each holds a mod, a roster or both
     bool mods_read = false;
     std::string roster, season_from;                // "": the player's own, kServerRoster, or a mod's name
-    std::string grabbed, doomed, mods_error;        // names; grabbed: up and down move it
+    std::string doomed, mods_error;                 // doomed: the id of a row, see mods.cpp
+    std::vector<std::string> fresh, added;          // the ids of what was just added; added: names, while it works
     bool server_there = false, fewer_teams = false;
-    int server_year = 0, own_season = 0;            // own_season 0: the game as it was, with 30 teams
+    int server_year = 0, own_year = 0;              // own_year: of the player's own roster
     void read_mods();
-    int brought_season() const;
-    void change_mods(const std::function<void()>& what);
-    void set_mod(ModInfo& m, bool on);
+    int roster_year() const;
     void choose_roster(const std::string& r);
+    void remove_row();
     void save_order();
     void add_mods(const std::vector<path>& what);
     void mods_done();

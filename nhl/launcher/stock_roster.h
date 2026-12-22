@@ -17,3 +17,8 @@
 
 // nhlng_bigs: cacheboot.big files to take nhlng.db from (first that has it). Returns "" or an error.
 std::string stock_roster_save(const std::vector<std::filesystem::path>& nhlng_bigs, std::vector<uint8_t>& out);
+
+// [NHL-LC] The autumn year of the season a roster save (a SYS-DATA) is of: that of the last draft
+// whose players have a round. (The table of the teams' picks does not tell: community rosters leave
+// it at 2015.) A roster saved in the 32-team form is of 2021 at least. 0: not a roster, -1: no year.
+int roster_season(const std::filesystem::path& sys_data);

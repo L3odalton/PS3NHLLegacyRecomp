@@ -22,6 +22,8 @@
 
 #include "ini.h"
 #include "miniz.h"
+#include "sfo.h"
+#include "stock_roster.h"
 
 namespace fs = std::filesystem;
 
@@ -119,6 +121,50 @@ void unzip(const fs::path& zip, const fs::path& dir, Progress& pr)
     if (!err.empty()) throw std::runtime_error(err);
 }
 
+// [NHL-LC] .rar and .7z -> dir, with the tar that comes with Windows.
+void unpack(const fs::path& file, const fs::path& dir, Progress& pr)
+{
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    const std::wstring tar = std::wstring(sys) + L"\\tar.exe";
+    std::wstring cmd = L"tar.exe -xf \"" + file.wstring() + L"\" -C \"" + dir.wstring() + L"\"";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    STARTUPINFOW si = { sizeof si };
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(tar.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) throw std::runtime_error("cannot unpack it");
+    DWORD code = 1;
+    while (WaitForSingleObject(pi.hProcess, 100) == WAIT_TIMEOUT)
+        if (pr.cancel && *pr.cancel) { TerminateProcess(pi.hProcess, 1); WaitForSingleObject(pi.hProcess, 5000); }
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (pr.cancel && *pr.cancel) throw std::runtime_error("cancelled");
+    if (code) throw std::runtime_error("cannot unpack it");
+}
+
+// [NHL-LC] The name a roster has in the game, else that of its folder; "" when that is only a number.
+std::string roster_name(const fs::path& sys_data)
+{
+    std::vector<uint8_t> d;
+    if (FILE* f = _wfopen((sys_data.parent_path() / "PARAM.SFO").c_str(), L"rb")) {
+        d.resize(65536);
+        d.resize(fread(d.data(), 1, d.size(), f));
+        fclose(f);
+    }
+    const std::string title = sfo_parse(d)["SUB_TITLE"], folder = narrow(sys_data.parent_path().filename().wstring());
+    if (!title.empty()) return clean_name(title);
+    return folder.rfind("BLUS31540", 0) == 0 || folder.rfind("BLES02153", 0) == 0 || folder.empty() ? "" : clean_name(folder);
+}
+
+// [NHL-LC] The season must be known: the game takes teams, dates and salaries from it.
+void check_season(const fs::path& roster, const fs::path& usrdir)
+{
+    const int y = !usrdir.empty() ? season_year(usrdir.parent_path().wstring()) : 0, own = roster_season(roster);
+    if (!y && own < 0) throw std::runtime_error("roster without a season");
+    if (!y && own > kLast32) throw std::runtime_error("roster of an unknown season: " + std::to_string(own));
+}
+
 // Every USRDIR (not looking inside them) and every roster SYS-DATA outside them.
 void scan(const fs::path& root, std::vector<fs::path>& usrdirs, std::vector<fs::path>& rosters)
 {
@@ -128,7 +174,7 @@ void scan(const fs::path& root, std::vector<fs::path>& usrdirs, std::vector<fs::
         if (it->is_directory(ec)) {
             if (ieq(n, L"__MACOSX")) it.disable_recursion_pending();
             else if (ieq(n, L"USRDIR")) { usrdirs.push_back(it->path()); it.disable_recursion_pending(); }
-        } else if (ieq(n, L"SYS-DATA")) {
+        } else if (ieq(n, L"SYS-DATA") && roster_season(it->path())) {     // other saves have a file of that name, too
             rosters.push_back(it->path());
         }
     }
@@ -206,7 +252,7 @@ std::vector<fs::path> mod_files(const fs::path& usrdir, uint64_t* bytes)
     return out;
 }
 
-std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::string* summary)
+std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::string* summary, std::vector<std::string>* names)
 {
     std::error_code ec;
     const fs::path mods = inst / "mods", stage = mods / ".incoming";
@@ -221,14 +267,14 @@ std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::st
     std::vector<NewMod> found;
     fs::path root;
 
-    if (!dir && (ext == L".rar" || ext == L".7z"))
-        throw std::runtime_error("extract " + narrow(ext) + " files first (7-Zip or WinRAR), then drop the folder");
-    if (dir || ext == L".zip") {
+    const bool packed = !dir && (ext == L".rar" || ext == L".7z");
+    if (dir || packed || ext == L".zip") {
         if (dir) root = src;
         else {
             root = stage / "unzipped";
             pr.total = 0;
-            unzip(src, root, pr);   // the copy below is a quick move for a zip, so this is most of the work
+            if (packed) unpack(src, root, pr);
+            else unzip(src, root, pr);   // the copy below is a quick move for a zip, so this is most of the work
         }
         std::vector<fs::path> usrdirs, rosters;
         scan(root, usrdirs, rosters);
@@ -257,6 +303,18 @@ std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::st
         if (!rosters.empty()) {
             if (found.empty()) { NewMod m; m.name = pack; found.push_back(m); main = 0; }
             found[main].roster = rosters[0];
+            check_season(rosters[0], found[main].usrdir);
+            // The others are rosters of their own.
+            for (size_t i = 1; i < rosters.size(); i++) {
+                NewMod m;
+                m.roster = rosters[i];
+                check_season(m.roster, {});
+                const std::string own = roster_name(m.roster);
+                m.name = own.empty() ? pack + " - " + std::to_string(i + 1) : clean_name(pack + " - " + own);
+                for (int k = 2; used.count(m.name) || m.name == pack; k++) m.name = clean_name(pack + " - " + std::to_string(i + k));
+                used.insert(m.name);
+                found.push_back(m);
+            }
         }
         // the main mod goes below its variants, so they (e.g. a different ice) win over it
         if (!found.empty() && main + 1 != found.size())
@@ -265,8 +323,11 @@ std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::st
             throw std::runtime_error("no game files found in it. A mod has a USRDIR folder (often BLUS31540\\USRDIR) "
                                      "or a roster's SYS-DATA.");
     } else if (ieq(src.filename().wstring(), L"SYS-DATA")) {
+        if (!roster_season(src)) throw std::runtime_error("no game files found in it: a save, but not a roster");
+        check_season(src, {});
         NewMod m;
-        m.name = clean_name(narrow(src.parent_path().filename().wstring()) + " roster");
+        m.name = roster_name(src);
+        if (m.name.empty()) m.name = "Roster";
         m.roster = src;
         found.push_back(m);
     } else {
@@ -339,7 +400,8 @@ std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::st
         bool listed = false;
         for (const std::string& o : order) listed |= _stricmp(o.c_str(), m.name.c_str()) == 0;
         if (!listed) added.push_back(m.name);
-        if (!existed) set_mod_enabled(inst.wstring(), m.name, true);
+        if (!existed || names) set_mod_enabled(inst.wstring(), m.name, true);
+        if (names) names->push_back(m.name);
         text += (text.empty() ? "" : "; ") + std::string(existed ? "Updated " : "Installed ") + m.name + " (" +
                 std::to_string(m.files) + (m.files == 1 ? " file" : " files") + (m.roster.empty() ? "" : ", with a roster") + ")";
     }
@@ -353,12 +415,12 @@ std::string run(const fs::path& inst, const fs::path& src, Progress& pr, std::st
 }  // namespace
 
 std::string import_mod(const std::wstring& install_dir, const std::wstring& src, std::atomic<double>* frac,
-                       const std::atomic<bool>* cancel, std::string* summary)
+                       const std::atomic<bool>* cancel, std::string* summary, std::vector<std::string>* names)
 {
     Progress pr{ frac, cancel };
     const fs::path inst = install_dir;
     try {
-        return run(inst, src, pr, summary);
+        return run(inst, src, pr, summary, names);
     } catch (const std::exception& e) {
         std::error_code ec;
         fs::remove_all(inst / "mods" / ".incoming", ec);

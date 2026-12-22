@@ -190,7 +190,7 @@ void App::picked(Pick what, const std::vector<path>& all)
     if (all.empty()) return;
     if (what == Pick::Songs) add_songs({ { add_to, all } });
     else if (what == Pick::Pack) pick_pack(all[0]);
-    else if (what == Pick::Mod || what == Pick::ModFolder) add_mods(all);
+    else if (what == Pick::Mod) add_mods(all);
     else picked(what, all[0]);
 }
 
@@ -251,7 +251,7 @@ void App::check_dir()
 
 void App::choose(Pick what)
 {
-    const char* own = what == Pick::Songs ? SDL_GetUserFolder(SDL_FOLDER_MUSIC) : what == Pick::Pack || what == Pick::Mod || what == Pick::ModFolder ? SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS) : nullptr;
+    const char* own = what == Pick::Songs ? SDL_GetUserFolder(SDL_FOLDER_MUSIC) : what == Pick::Pack || what == Pick::Mod ? SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS) : nullptr;
     path from = what == Pick::Target ? dir.parent_path() : own ? plat::from_utf8(own) : path();
     if (!from.has_filename()) from = from.parent_path();       // "...\\Music\\", as SDL gives it
     ticked.clear();
@@ -272,7 +272,7 @@ void App::open_list(path p, path from)
     } else {
         auto wanted = [&](const path& f, const std::string& ext) {
             if (pick == Pick::Songs) return is_song_file(f.wstring(), add_to == trax_dir());
-            return pick == Pick::Iso ? ext == ".iso" : pick == Pick::Update ? ext == ".pkg" : pick == Pick::Mod ? ext == ".zip" : pick == Pick::Pack && (ext == ".nhlaudio" || ext == ".zip");
+            return pick == Pick::Iso ? ext == ".iso" : pick == Pick::Update ? ext == ".pkg" : pick == Pick::Mod ? ext == ".zip" || ext == ".rar" || ext == ".7z" || f.filename() == "SYS-DATA" : pick == Pick::Pack && (ext == ".nhlaudio" || ext == ".zip");
         };
         std::error_code ec;
         fs::directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), end;
@@ -299,8 +299,7 @@ void App::open_list(path p, path from)
 
 void App::close_list()
 {
-    if (pick == Pick::Mod || pick == Pick::ModFolder) { go(Page::Home, pick == Pick::Mod ? "addzip" : "addfolder"); return; }
-    if (pick == Pick::Songs || pick == Pick::Pack) { go(Page::Home, pick == Pick::Songs ? "add" : "import"); return; }
+    if (pick == Pick::Songs || pick == Pick::Pack || pick == Pick::Mod) { go(Page::Home, pick == Pick::Pack ? "import" : "add"); return; }
     go(Page::Setup, pick == Pick::Iso ? "iso" : pick == Pick::GameFolder ? "folder" : pick == Pick::Update ? "pkg" : "dir");
 }
 
@@ -506,9 +505,9 @@ void App::draw_list(ImVec2 o, ImVec2 size)
 {
     const float w = page_width(size), x = o.x + std::round((size.x - w) / 2);
     float y = o.y + 24 * S;
-    const bool folders = pick == Pick::GameFolder || pick == Pick::Target || pick == Pick::ModFolder, many = pick == Pick::Songs;
+    const bool folders = pick == Pick::GameFolder || pick == Pick::Target, many = pick == Pick::Songs;
     const char* title = pick == Pick::Iso ? "Choose your ISO" : pick == Pick::GameFolder ? "Choose your game folder"
-                      : pick == Pick::Update ? "Choose the update" : many ? "Add songs" : pick == Pick::Pack ? "Import" : pick == Pick::Mod || pick == Pick::ModFolder ? "Add mod" : "Install to";
+                      : pick == Pick::Update ? "Choose the update" : many ? "Add songs" : pick == Pick::Pack ? "Import" : pick == Pick::Mod ? "Add" : "Install to";
     const std::string add = "Add " + std::to_string(ticked.size()) + (ticked.size() == 1 ? " song" : " songs");
     text(ImVec2(x, y), title, 20, C.text, Font::Bold);
     const float bw = button_width("Cancel"), uw = button_width(many ? add : "Use this folder");
@@ -556,7 +555,7 @@ void App::draw_list(ImVec2 o, ImVec2 size)
         else ticked.push_back(e.p);
     }
     if (entries.empty())
-        text(base + ImVec2(6 * S, 8 * S), !list_error.empty() ? list_error : pick == Pick::Iso ? "No ISO here" : pick == Pick::Update ? "No update file here" : many ? "No songs here" : pick == Pick::Mod ? "No zip here" : pick == Pick::Pack ? "No music file here" : "No folders here", 14, C.dim);
+        text(base + ImVec2(6 * S, 8 * S), !list_error.empty() ? list_error : pick == Pick::Iso ? "No ISO here" : pick == Pick::Update ? "No update file here" : many ? "No songs here" : pick == Pick::Mod ? "No rosters or mods here" : pick == Pick::Pack ? "No music file here" : "No folders here", 14, C.dim);
     ImGui::Dummy(ImVec2(1, 4 * S));
     ImGui::EndChild();
 
@@ -672,18 +671,12 @@ void App::draw(ImVec2 o, ImVec2 size)
     }
     if (!pad_used) return;
     ImVec2 r(o.x + size.x - 16 * S, f.y + bar / 2);
-    if (now == Page::Home && tab == Tab::Mods && !grabbed.empty()) {
-        r.x -= hint(r, "B", "Cancel") + 18 * S;
-        r.x -= hint(r, "A", "Done") + 18 * S;
-        hint(r, "\xE2\x86\x91 \xE2\x86\x93", "Move");
-        return;
-    }
     const bool list = !g.OpenPopupStack.empty();
     if (list || (now == Page::Setup && repairing) || now == Page::Browse || now == Page::SignIn || now == Page::News) r.x -= hint(r, "B", "Back") + 18 * S;
     else if (now == Page::Home && (area == Area::Page || area == Area::Bar)) r.x -= hint(r, "B", area == Area::Page && (view != View::Main || keys) ? "Back" : "Menu") + 18 * S;
     if (keys && (now == Page::SignIn || (now == Page::Home && (tab == Tab::Music || tab == Tab::Help)))) r.x -= hint(r, "X", "Delete") + 18 * S;
     if (now == Page::Browse && pick == Pick::Songs && !ticked.empty()) r.x -= hint(r, "X", "Add") + 18 * S;
-    if (now == Page::Home && area == Area::Page && (view == View::Servers || (tab == Tab::Mods && view == View::Main)) && removable) r.x -= hint(r, "X", "Remove") + 18 * S;
+    if (now == Page::Home && area == Area::Page && (view == View::Servers || (tab == Tab::Mods && view == View::Main)) && removable) r.x -= hint(r, "X", tab == Tab::Mods ? "More" : "Remove") + 18 * S;
     r.x -= hint(r, "A", "Select") + 18 * S;
     if (now == Page::Home && !list) hint(r, "LB  RB", "Pages");
 }

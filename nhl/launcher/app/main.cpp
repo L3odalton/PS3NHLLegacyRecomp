@@ -243,7 +243,7 @@ void system_dialog(SDL_Window* w, App::Pick what, const std::filesystem::path& f
 {
     static const SDL_DialogFileFilter iso[] = { { "PS3 ISO", "iso" }, { "All files", "*" } }, pkg[] = { { "PS3 update", "pkg" }, { "All files", "*" } },
                                       songs[] = { { "Songs", "mp3;m4a;aac;mp4;wav;wma;flac" } }, pack[] = { { "Exported music", "nhlaudio;zip" } },
-                                      mod[] = { { "Mods", "zip" }, { "All files", "*" } };
+                                      mod[] = { { "Rosters and mods", "zip;rar;7z" }, { "All files", "*" } };
     static std::string start;       // the dialog reads it after this call has returned
     start = plat::utf8(from);
     auto answer = [](void* what, const char* const* files, int) {

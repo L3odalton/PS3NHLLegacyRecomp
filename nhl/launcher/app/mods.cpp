@@ -1,6 +1,7 @@
-// The page Mods, only there offline: what is in <install>\mods and in which order it counts
-// (../installer.cpp, ../mod_import.cpp), and the roster the game is played with. The season
-// belongs to the roster: a mod or the server's roster brings its own.
+// The page Rosters & mods, only there offline. Each folder of <install>\mods holds a mod, a
+// roster or both (../installer.cpp, ../mod_import.cpp); here they are two lists that do not
+// depend on each other: one roster is played, of the mods those that are on, the upper one
+// first. The season belongs to the roster. A row's id is "r/" or "m/" and the folder's name.
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -18,9 +19,6 @@ using namespace look;
 namespace fs = std::filesystem;
 
 namespace {
-constexpr int kFirst = 2021;            // [game] team32_season knows six seasons from here on
-const std::vector<const char*> kSeasons = { "2015-16", "2021-22", "2022-23", "2023-24", "2024-25", "2025-26", "2026-27" };
-
 std::string files_text(int n)
 {
     std::string s = std::to_string(n);
@@ -32,8 +30,10 @@ std::string files_text(int n)
 std::string import_error(const std::string& e)
 {
     auto has = [&](const char* s) { return e.find(s) != std::string::npos; };
-    if (has("extract ")) return "Unpack .rar and .7z files first, then add the folder.";
-    if (has("no game files")) return "This is not a mod for NHL Legacy.";
+    if (has("unpack") || has("zip") || has("extract")) return "This file could not be unpacked. Unpack it yourself and drop the folder on this window.";
+    if (has("without a season")) return "The season of this roster could not be found.";
+    if (has("unknown season")) return "This roster is of the season " + season_name(atoi(e.c_str() + e.rfind(' '))) + ", which the game does not know yet.";
+    if (has("no game files")) return "This is not a roster or mod for NHL Legacy.";
     if (has("no game file is called") || has("game files. Put it")) return "It is not clear which game file this replaces. Put it in a folder laid out like the game.";
     return "The mod could not be added. Details are in the logs folder.";
 }
@@ -65,46 +65,31 @@ void App::read_mods()
     mods = list_mods(at);
     server_there = has_server_roster(at);
     server_year = server_there ? season_year((dir / "data" / "season").wstring()) : 0;
+    own_year = own_roster_season(at);
     Ini ini;
     ini.load((dir / "nhl_settings.ini").wstring());
     roster = ini.get("launcher", "roster");
     season_from = ini.get("launcher", "season_from", server.c_str());
-    own_season = ini.get("game", "team32", "0") == "1" ? std::clamp(atoi(ini.get("game", "team32_season", "2026").c_str()), kFirst, kFirst + 5) : 0;
     // One that is gone: the game takes the player's own (apply_roster).
     const bool there = roster == kServerRoster ? server_there : std::any_of(mods.begin(), mods.end(), [&](const ModInfo& m) { return m.roster && m.name == roster; });
     if (!there) roster.clear();
 }
 
-// The year of the season that the roster or a mod brings; 0: the player chooses.
-int App::brought_season() const
+// The season of the roster that is played.
+int App::roster_year() const
 {
-    if (roster == kServerRoster && server_year) return server_year;
-    for (const ModInfo& m : mods) if (m.enabled && m.season) return m.season;
-    return 0;
-}
-
-// Runs a change of the page and looks whether it takes the 32 teams away.
-void App::change_mods(const std::function<void()>& what)
-{
-    const bool had = brought_season() || own_season;
-    what();
-    const bool has = brought_season() || own_season;
-    if (has) fewer_teams = false;
-    else if (had) fewer_teams = league_saves(dir);
-}
-
-void App::set_mod(ModInfo& m, bool on)
-{
-    m.enabled = on;
-    set_mod_enabled(dir.wstring(), m.name, on);
-    if (!on && roster == m.name) set_active_roster(dir.wstring(), roster = "");
+    if (roster == kServerRoster) return server_year;
+    for (const ModInfo& m : mods) if (m.roster && m.name == roster) return m.season;
+    return own_year;
 }
 
 void App::choose_roster(const std::string& r)
 {
     if (r == roster) return;
-    for (ModInfo& m : mods) if (m.name == r && !m.enabled) set_mod(m, true);        // its files belong to it
+    const bool had = roster_year() >= kFirst32;
     set_active_roster(dir.wstring(), roster = r);
+    if (roster_year() >= kFirst32) fewer_teams = false;
+    else if (had) fewer_teams = league_saves(dir);
 }
 
 void App::save_order()
@@ -118,7 +103,8 @@ void App::add_mods(const std::vector<path>& what)
 {
     if (locked() || what.empty()) return;
     mods_error.clear();
-    grabbed.clear();
+    fresh.clear();
+    added.clear();
     job = Job::Mods;
     work_error.clear();
     program_frac = 0;
@@ -128,7 +114,7 @@ void App::add_mods(const std::vector<path>& what)
         for (const path& p : what) {
             std::string note;
             program_frac = 0;
-            const std::string e = import_mod(dir.wstring(), p.wstring(), &program_frac, &progress.cancel, &note);
+            const std::string e = import_mod(dir.wstring(), p.wstring(), &program_frac, &progress.cancel, &note, &added);
             log << plat::utf8(p.filename()) << ": " << (e.empty() ? note : "ERROR: " + e) << "\n";
             if (!e.empty()) work_error = import_error(e);
         }
@@ -136,237 +122,246 @@ void App::add_mods(const std::vector<path>& what)
     });
 }
 
+// What was added is played from now on: the mods are on already, of the rosters the last one is chosen.
 void App::mods_done()
 {
     mods_error = work_error;
-    mods_read = false;
+    read_mods();
+    std::string chosen_roster;
+    for (const std::string& n : added)
+        for (const ModInfo& m : mods) {
+            if (m.name != n) continue;
+            if (m.roster) { chosen_roster = n; fresh.push_back("r/" + n); }
+            if (m.game_files) fresh.push_back("m/" + n);
+        }
+    if (!chosen_roster.empty()) choose_roster(chosen_roster);
+    if (!fresh.empty() && page == Page::Home && tab == Tab::Mods && view == View::Main && area != Area::Menu && area != Area::Bar)
+        focus = chosen_roster.empty() ? fresh.back() : "r/" + chosen_roster;
+}
+
+// The mod and the roster of one folder go one by one, the folder with the last of them.
+void App::remove_row()
+{
+    const bool is_roster = doomed[0] == 'r';
+    const std::string n = doomed.substr(2);
+    const auto m = std::find_if(mods.begin(), mods.end(), [&](const ModInfo& x) { return x.name == n; });
+    if (m == mods.end()) return;
+    path gone = dir / "mods" / plat::from_utf8(n);
+    if (m->roster && m->game_files) gone /= is_roster ? "roster" : "USRDIR";
+    if (!plat::recycle(gone)) { mods_error = is_roster ? "This roster could not be removed." : "This mod could not be removed."; return; }
+    if (is_roster && roster == n) choose_roster(server_there ? kServerRoster : "");
+    read_mods();
 }
 
 void App::draw_mods(ImVec2 o, ImVec2 size)
 {
     static bool front = false;          // the folder may have changed while another window was in front
     const bool now_front = SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS;
-    if (now_front && !std::exchange(front, now_front) && grabbed.empty()) mods_read = false;
+    if (now_front && !std::exchange(front, now_front)) mods_read = false;
     front = now_front;
     if (!mods_read && !busy()) read_mods();
 
     ImGuiContext& g = *ImGui::GetCurrentContext();
     const bool removing = view == View::RemoveMod;
     const bool back = g.OpenPopupStack.empty() && !had_popup && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false));
-    auto leave = [&] { show(View::Main, "m/" + doomed); };
-    if (back && !grabbed.empty()) {
+    if (back && removing && (!ImGui::GetIO().NavVisible || (area != Area::Menu && area != Area::Bar))) {
         stepped_back = true;
-        jump("h/" + grabbed);
-        mods.swap(before_grab);
-        grabbed.clear();
-    } else if (back && removing && (!ImGui::GetIO().NavVisible || (area != Area::Menu && area != Area::Bar))) {
-        stepped_back = true;
-        leave();
+        show(View::Main, doomed);
         jumping = true;
     }
-    if (std::exchange(enter, false)) jump(removing ? "no" : mods.empty() ? "addzip" : "m/" + mods[0].name);
+    if (std::exchange(enter, false)) jump(removing ? "no" : "r/" + (roster));
 
     ImGui::SetCursorScreenPos(o);
     ImGui::PushID(removing);
     ImGui::BeginChild("mods", size, ImGuiChildFlags_NavFlattened);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 at = ImGui::GetCursorScreenPos() + ImVec2(40 * S, 28 * S);
-    const float room = size.x - 80 * S, gap = 16 * S, rh = 50 * S, pad = 16 * S, bh = 32 * S;
-    const bool two = room >= 600 * S;
-    const float w = std::min(two ? std::floor((room - gap) / 2) : room, 520 * S), wide = two ? 2 * w + gap : w;
+    const float w = std::min(size.x - 80 * S, 760 * S), rh = 50 * S, pad = 16 * S, bh = 32 * S;
     ImVec2 p = at + ImVec2(0, 52 * S);
-    float bottom = p.y;
     removable = false;
 
     if (removing) {
-        text(at, cut("Remove " + doomed + "?", 26, wide), 26, C.text, Font::Bold);
-        const auto m = std::find_if(mods.begin(), mods.end(), [&](const ModInfo& x) { return x.name == doomed; });
-        if (m != mods.end()) text(p, files_text(m->files), 14, C.dim);
-        p.y += 36 * S;
+        text(at, cut("Remove " + doomed.substr(2) + "?", 26, w), 26, C.text, Font::Bold);
         const float bw = button_width("Remove");
-        if (button("yes", p, ImVec2(bw, bh), "Remove", Kind::Primary, !locked()) && m != mods.end()) {
-            const size_t i = m - mods.begin();
-            change_mods([&] {
-                if (!plat::recycle(dir / "mods" / plat::from_utf8(doomed))) { mods_error = "This mod could not be removed."; return; }
-                if (roster == doomed) set_active_roster(dir.wstring(), roster = "");
-                mods.erase(mods.begin() + i);
-                save_order();
-            });
-            show(View::Main, mods.empty() ? "addzip" : "m/" + mods[std::min(i, mods.size() - 1)].name);
+        if (button("yes", p, ImVec2(bw, bh), "Remove", Kind::Primary, !locked())) {
+            remove_row();
+            show(View::Main, "add");
             jumping = !ImGui::IsMouseReleased(0);
         }
         focus_on("yes");
-        if (button("no", p + ImVec2(bw + 10 * S, 0), ImVec2(button_width("Cancel"), bh), "Cancel", Kind::Quiet)) leave();
+        if (button("no", p + ImVec2(bw + 10 * S, 0), ImVec2(button_width("Cancel"), bh), "Cancel", Kind::Quiet)) show(View::Main, doomed);
         focus_on("no");
         ImGui::EndChild();
         ImGui::PopID();
         return;
     }
 
+    const bool free = !locked();
+    if (ImGui::IsMouseClicked(0) || pressed_way() != ImGuiDir_None) fresh.clear();
     auto line = [&](ImVec2 a) { dl->AddLine(a + ImVec2(pad, 0), a + ImVec2(w - pad, 0), C.line, S); };
     auto two_lines = [&](ImVec2 a, const std::string& name, const std::string& more, float width) {
         text(a + ImVec2(0, 6 * S), cut(name, 14, width), 14, C.text);
         text(a + ImVec2(0, 27 * S), cut(more, 12, width), 12, C.dim);
     };
-    const bool free = !locked();
+    auto fill = [&](ImVec2 a, ImU32 c) { dl->AddRectFilled(a + ImVec2(6 * S, 4 * S), a + ImVec2(w - 6 * S, rh - 4 * S), c, 4 * S); };
+    auto lit = [&](ImVec2 a, const std::string& id) {
+        if (std::find(fresh.begin(), fresh.end(), id) != fresh.end()) fill(a, (C.accent & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 45));
+    };
 
-    text(at, "Mods", 26, C.text, Font::Bold);
-    columns_begin();
-    const float fw = button_width("Add folder"), zw = button_width("Add zip");
-    if (button("addzip", at + ImVec2(wide - fw - zw - 10 * S, 0), ImVec2(zw, bh), "Add zip", Kind::Quiet, free)) choose(Pick::Mod);
-    place("addzip", -1);
-    if (button("addfolder", at + ImVec2(wide - fw, 0), ImVec2(fw, bh), "Add folder", Kind::Quiet, free)) choose(Pick::ModFolder);
-    place("addfolder", -1);
-    if (busy() && job == Job::Mods) {
-        const std::string t = "Adding, " + std::to_string((int)(program_frac * 100)) + "%";
-        text(at + ImVec2(wide - fw - zw - 26 * S - measure(t, 14).x, (bh - measure(t, 14).y) / 2), t, 14, C.dim);
-    }
-    if (!mods_error.empty()) p.y += text(p, mods_error, 14, C.error, Font::Regular, wide).y + 14 * S;
-
-    // ---- the mods; the upper one wins
-    text(p, "Installed", 14, C.text, Font::Bold);
-    const ImVec2 q = p + ImVec2(0, 28 * S);
-    const float h = std::max<size_t>(1, mods.size()) * rh;
-    panel(q, q + ImVec2(w, h));
-    if (drag.x >= 0) dl->AddRect(q, q + ImVec2(w, h), C.accent, 12 * S, 0, 2 * S);
-    if (mods.empty()) text(q + ImVec2(pad, (rh - measure("No mods", 14).y) / 2), "No mods", 14, C.dim);
-    int from = -1, to = -1, gone = -1;
-    static bool moved = false;          // by the mouse, not saved yet
     // X when it is let go: while it is down the library takes the selection away.
     static std::string aimed;
     const bool x_down = ImGui::IsKeyDown(ImGuiKey_GamepadFaceLeft), x_up = ImGui::IsKeyReleased(ImGuiKey_GamepadFaceLeft);
     const std::string aim = x_up ? aimed : "";
     if (!x_down) aimed.clear();
-    ImGui::BeginDisabled(!free);
-    for (int i = 0; i < (int)mods.size(); i++) {
-        ModInfo& m = mods[i];
-        const ImVec2 a = q + ImVec2(0, i * rh), x = a + ImVec2(w - pad - 8 * S, rh / 2);
-        if (i) line(a);
-        if (aim == m.name) gone = i;
-        auto aim_at = [&] {
-            if (!ImGui::IsItemFocused() || !grabbed.empty()) return;
+    // After a row's item: the three dots at its end and what they open. Returns the entry that
+    // was picked, else -1. The dots are for the mouse; X, the menu key and Delete do the same.
+    auto dots = [&](ImVec2 a, const std::string& id, const std::vector<const char*>& names) {
+        const std::string pop = "more/" + id;
+        if (ImGui::IsItemFocused()) {
             removable = true;
-            if (!x_down) aimed = m.name;
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) gone = i;
-        };
-
-        const std::string hid = "h/" + m.name, mid = "m/" + m.name;
-        ImGui::SetCursorScreenPos(a + ImVec2(9 * S, 10 * S));
-        if (grabbed == m.name) ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);     // the frame is around the row then
-        const bool hit = ImGui::InvisibleButton(hid.c_str(), ImVec2(20 * S, rh - 20 * S), ImGuiButtonFlags_EnableNav);
-        if (grabbed == m.name) ImGui::PopStyleColor();
-        place(hid.c_str(), 0);
-        aim_at();
-        const bool held = ImGui::IsItemActive() && ImGui::IsMouseDown(0);
-        if (held) {
-            const ImVec2 mouse = ImGui::GetIO().MousePos;
-            const int row = std::clamp((int)std::floor((mouse.y - q.y) / rh), 0, (int)mods.size() - 1);
-            if (row != i) { from = i; to = row; moved = true; }
-            if (mouse.y > o.y + size.y - 30 * S) ImGui::SetScrollY(ImGui::GetScrollY() + 6 * S);
-            if (mouse.y < o.y + 30 * S) ImGui::SetScrollY(ImGui::GetScrollY() - 6 * S);
-        } else if (hit && !ImGui::IsMouseReleased(0)) {
-            if (grabbed.empty()) { grabbed = m.name; before_grab = mods; }
-            else { grabbed.clear(); save_order(); }
+            if (!x_down) aimed = id;
+            if (free && (ImGui::IsKeyPressed(ImGuiKey_Menu, false) || ImGui::IsKeyPressed(ImGuiKey_Delete, false))) ImGui::OpenPopup(pop.c_str());
         }
-        const bool lifted = held || grabbed == m.name;
-        if (lifted) dl->AddRectFilled(a + ImVec2(6 * S, 4 * S), a + ImVec2(w - 6 * S, rh - 4 * S), C.hover, 4 * S);
-        if (grabbed == m.name) dl->AddRect(a + ImVec2(6 * S, 4 * S), a + ImVec2(w - 6 * S, rh - 4 * S), ImGui::GetColorU32(ImGuiCol_NavCursor), 4 * S, 0, 2 * S);
-        const ImU32 dots = lifted || ImGui::IsItemHovered() ? C.text : C.dim;
-        for (int k = 0; k < 6; k++) dl->AddCircleFilled(a + ImVec2(16.5f * S + (k % 2) * 5 * S, rh / 2 + (k / 2 - 1) * 5 * S), 1.6f * S, dots);
-
-        two_lines(a + ImVec2(38 * S, 0), m.name, files_text(m.files) + (m.roster ? ", roster" : ""), w - 38 * S - pad - 80 * S);
-        bool on = m.enabled;
-        const float left = 38 * S, right = pad + 28 * S;
-        if (toggle(mid.c_str(), a + ImVec2(left, 4 * S), ImVec2(w - left - right, rh - 8 * S), &on)) change_mods([&] { set_mod(m, on); });
-        place(mid.c_str(), 1);
-        aim_at();
-
+        if (free && aim == id) ImGui::OpenPopup(pop.c_str());
+        const ImVec2 c = a + ImVec2(w - pad - 12 * S, rh / 2), h(16 * S, 16 * S);
         ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
-        ImGui::SetCursorScreenPos(x - ImVec2(14 * S, 14 * S));
-        if (ImGui::InvisibleButton(("x/" + m.name).c_str(), ImVec2(28 * S, 28 * S))) gone = i;
+        ImGui::SetCursorScreenPos(c - h);
+        if (ImGui::InvisibleButton(("dots/" + id).c_str(), h * 2)) ImGui::OpenPopup(pop.c_str());
         ImGui::PopItemFlag();
-        cross(x, ImGui::IsItemHovered());
+        if (ImGui::IsItemHovered() || ImGui::IsPopupOpen(pop.c_str())) dl->AddRectFilled(c - h, c + h, C.hover, 4 * S);
+        for (int k = -1; k <= 1; k++) dl->AddCircleFilled(c + ImVec2(k * 5 * S, 0), 1.6f * S, C.text);
+
+        const float in = 4 * S, eh = 34 * S, bw = 150 * S, all = names.size() * eh + 2 * in, end = o.y + size.y;
+        const float below = c.y + h.y + 2 * S;
+        ImGui::SetNextWindowPos(ImVec2(c.x + h.x - bw, below + all <= end ? below : c.y - h.y - 2 * S - all));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, C.panel);
+        ImGui::PushStyleColor(ImGuiCol_Border, C.edge);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6 * S);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, S);
+        int picked = -1;
+        if (ImGui::BeginPopup(pop.c_str())) {
+            const ImVec2 q = ImGui::GetCursorScreenPos(), row(bw - 2 * in, eh);
+            ImGui::Dummy(ImVec2(bw, all));
+            for (int k = 0; k < (int)names.size(); k++) {
+                const ImVec2 e = q + ImVec2(in, in + k * eh);
+                ImGui::SetCursorScreenPos(e);
+                if (ImGui::InvisibleButton(names[k], row, ImGuiButtonFlags_EnableNav)) picked = k;
+                if (!k) ImGui::SetItemDefaultFocus();
+                if (ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(e, e + row, C.hover, 4 * S);
+                text(e + ImVec2(10 * S, (eh - measure(names[k], 14).y) / 2), names[k], 14, C.text);
+            }
+            if (picked >= 0) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor(2);
+        return picked;
+    };
+    std::string remove;
+
+    text(at, "Rosters & mods", 26, C.text, Font::Bold);
+    columns_begin();
+    const float aw = button_width("Add");
+    if (button("add", at + ImVec2(w - aw, 0), ImVec2(aw, bh), "Add", Kind::Primary, free)) choose(Pick::Mod);
+    place("add", -1);
+    if (busy() && job == Job::Mods) {
+        const std::string t = program_frac > 0 ? "Adding, " + std::to_string((int)(program_frac * 100)) + "%" : "Adding";
+        text(at + ImVec2(w - aw - 16 * S - measure(t, 14).x, (bh - measure(t, 14).y) / 2), t, 14, C.dim);
     }
-    ImGui::EndDisabled();
-    if (moved && !ImGui::IsMouseDown(0)) { moved = false; save_order(); }
-    bottom = q.y + h;
+    if (!mods_error.empty()) p.y += text(p, mods_error, 14, C.error, Font::Regular, w).y + 14 * S;
+    ImGui::BeginDisabled(!free);
 
     // ---- the roster
-    const int column = two ? 2 : 1;
-    const ImVec2 r = two ? p + ImVec2(w + gap, 0) : ImVec2(p.x, bottom + 24 * S);
-    text(r, "Roster", 14, C.text, Font::Bold);
-    struct Choice { std::string id, name, more; };
-    std::vector<Choice> all = { { "", "My roster", "Saved in the game" } };
-    if (server_there) all.push_back({ kServerRoster, server_year ? "NHL " + season_name(server_year) : "Server roster", season_from });
-    for (const ModInfo& m : mods) if (m.roster) all.push_back({ m.name, m.name, "Mod" });
-    ImVec2 a = r + ImVec2(0, 28 * S);
-    panel(a, a + ImVec2(w, (all.size() + 1) * rh));
-    // In one column the handles' column goes on below the list, too.
-    auto put = [&](const char* id) {
-        place(id, column);
-        if (two || mods.empty()) return;
-        columns[0].push_back(id);
-    };
-    ImGui::BeginDisabled(!free);
+    text(p, "Roster", 14, C.text, Font::Bold);
+    struct Choice { std::string id, name, more; bool added; };
+    std::vector<Choice> all;
+    if (server_there) all.push_back({ kServerRoster, server_year ? "NHL " + season_name(server_year) : "Server roster", "From " + season_from, false });
+    for (const ModInfo& m : mods) if (m.roster) all.push_back({ m.name, m.name, m.season ? season_name(m.season) : "", true });
+    all.push_back({ "", "NHL " + season_name(own_year), own_year == 2015 ? "Original game" : "Saved in the game", false });
+    ImVec2 a = p + ImVec2(0, 28 * S);
+    panel(a, a + ImVec2(w, all.size() * rh));
     std::string take = roster;
     for (size_t i = 0; i < all.size(); i++, a.y += rh) {
-        const std::string id = "r" + std::to_string(i);
+        const std::string id = "r/" + all[i].id;
         const ImVec2 in(6 * S, 4 * S), dot = a + ImVec2(pad + 9 * S, rh / 2);
         const bool now = all[i].id == roster;
         if (i) line(a);
+        lit(a, id);
         ImGui::SetCursorScreenPos(a + in);
+        ImGui::SetNextItemAllowOverlap();
         if (ImGui::InvisibleButton(id.c_str(), ImVec2(w, rh) - in * 2, ImGuiButtonFlags_EnableNav)) take = all[i].id;
-        put(id.c_str());
-        if (ImGui::IsItemHovered()) dl->AddRectFilled(a + in, a + ImVec2(w, rh) - in, C.hover, 4 * S);
+        place(id.c_str(), 0);
+        const bool over = ImGui::IsItemHovered();
+        if (over) fill(a, C.hover);
         dl->AddCircle(dot, 8.5f * S, now ? C.accent : C.dim, 0, now ? 1.5f * S : S);
         if (now) dl->AddCircleFilled(dot, 4.5f * S, C.accent);
-        two_lines(a + ImVec2(pad + 30 * S, 0), all[i].name, all[i].more, w - 2 * pad - 30 * S);
+        two_lines(a + ImVec2(pad + 30 * S, 0), all[i].name, all[i].more, w - 2 * pad - 70 * S);
+        if (all[i].added && dots(a, id, { "Remove" }) == 0) remove = id;
     }
-    line(a);
-    const int brought = brought_season();
-    two_lines(a + ImVec2(pad, 0), "Season", brought || own_season ? "32 teams" : "30 teams", w - 2 * pad - 130 * S);
-    if (brought) {
-        const std::string t = season_name(brought);
-        text(a + ImVec2(w - pad - measure(t, 14).x, (rh - measure(t, 14).y) / 2), t, 14, C.dim);
-    } else {
-        const ImVec2 box(116 * S, bh);
-        const int now = own_season ? own_season - kFirst + 1 : 0;
-        if (const int n = dropdown("season", a + ImVec2(w - pad - box.x, (rh - box.y) / 2), box, kSeasons[now], kSeasons, now); n >= 0 && n != now)
-            change_mods([&] {
-                own_season = n ? kFirst + n - 1 : 0;
-                save("game", "team32", n ? "1" : "0");
-                if (n) save("game", "team32_season", std::to_string(own_season));
-            });
-        put("season");
+    if (take != roster) choose_roster(take);
+    if (fewer_teams) a.y += 10 * S + text(a + ImVec2(0, 10 * S), "Saves made with 32 teams need a roster of 2021-22 or later.", 13, C.error, Font::Regular, w).y;
+
+    // ---- the mods; the upper one wins
+    p = a + ImVec2(0, 22 * S);
+    text(p, "Mods", 14, C.text, Font::Bold);
+    a = p + ImVec2(0, 28 * S);
+    std::vector<int> shown;
+    for (int i = 0; i < (int)mods.size(); i++) if (mods[i].game_files) shown.push_back(i);
+    int from = -1, to = -1;
+    if (shown.empty()) {
+        const ImVec2 b(w, 112 * S);
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+        ImGui::SetCursorScreenPos(a);
+        if (ImGui::InvisibleButton("drop", b) && free) choose(Pick::Mod);
+        ImGui::PopItemFlag();
+        const ImU32 c = ImGui::IsItemHovered() ? C.text : C.dim;
+        const float dash = 5 * S, r = 6 * S;
+        for (float x = r; x < b.x - r; x += 2 * dash)
+            for (float y : { 0.f, b.y }) dl->AddLine(a + ImVec2(x, y), a + ImVec2(std::min(x + dash, b.x - r), y), c, S);
+        for (float y = r; y < b.y - r; y += 2 * dash)
+            for (float x : { 0.f, b.x }) dl->AddLine(a + ImVec2(x, y), a + ImVec2(x, std::min(y + dash, b.y - r)), c, S);
+        text(a + (b - measure("Drop files here", 14)) / 2, "Drop files here", 14, c);
+        a.y += b.y;
+    } else panel(a, a + ImVec2(w, shown.size() * rh));
+    for (size_t k = 0; k < shown.size(); k++, a.y += rh) {
+        ModInfo& m = mods[shown[k]];
+        const std::string id = "m/" + m.name;
+        if (k) line(a);
+        lit(a, id);
+        two_lines(a + ImVec2(pad, 0), m.name, files_text(m.game_files), w - 2 * pad - 100 * S);
+        if (toggle(id.c_str(), a + ImVec2(pad, 4 * S), ImVec2(w - 2 * pad - 44 * S, rh - 8 * S), &m.enabled)) set_mod_enabled(dir.wstring(), m.name, m.enabled);
+        place(id.c_str(), 0);
+        std::vector<const char*> can;
+        if (k) can.push_back("Move up");
+        if (k + 1 < shown.size()) can.push_back("Move down");
+        can.push_back("Remove");
+        const int n = dots(a, id, can);
+        if (n < 0) continue;
+        const std::string what = can[n];
+        if (what == "Remove") remove = id;
+        else { from = shown[k]; to = shown[what == "Move up" ? k - 1 : k + 1]; }
     }
-    a.y += rh;
     ImGui::EndDisabled();
-    if (take != roster) change_mods([&] { choose_roster(take); });
-    if (fewer_teams) a.y += 10 * S + text(a + ImVec2(0, 10 * S), "Saves made with 32 teams need a season with 32 teams.", 13, C.error, Font::Regular, w).y;
-    bottom = std::max(bottom, a.y);
-
-    // A grabbed mod takes up and down for itself; left and right do nothing.
-    if (!grabbed.empty()) {
-        const auto it = std::find_if(mods.begin(), mods.end(), [&](const ModInfo& m) { return m.name == grabbed; });
-        if (it == mods.end() || ImGui::IsMouseClicked(0)) { grabbed.clear(); save_order(); }
-        else if (const ImGuiDir way = pressed_way(); way != ImGuiDir_None) {
-            from = (int)(it - mods.begin());
-            to = std::clamp(from + (way == ImGuiDir_Down) - (way == ImGuiDir_Up), 0, (int)mods.size() - 1);
-            jump("h/" + grabbed);
-        }
-        at_column = -2;
-        steered = true;
-    }
     columns_end();
-    if (from >= 0 && to != from) {
-        const ModInfo m = mods[from];
-        mods.erase(mods.begin() + from);
-        mods.insert(mods.begin() + to, m);
+    if (from >= 0) {
+        jump("m/" + mods[from].name);
+        std::swap(mods[from], mods[to]);
+        save_order();
     }
-    if (gone >= 0 && free) { doomed = mods[gone].name; mods_error.clear(); show(View::RemoveMod, "no"); }
+    if (!remove.empty() && free) { doomed = remove; mods_error.clear(); show(View::RemoveMod, "no"); }
 
-    ImGui::SetCursorScreenPos(ImVec2(at.x, bottom + 28 * S));
+    ImGui::SetCursorScreenPos(ImVec2(at.x, a.y + 28 * S));
     ImGui::Dummy(ImVec2(1, 1));
     ImGui::EndChild();
     ImGui::PopID();
+
+    if (drag.x < 0 || !free) return;
+    ImGui::SetCursorScreenPos(o);       // a window of its own, over the page's
+    ImGui::BeginChild("over", size, ImGuiChildFlags_None, ImGuiWindowFlags_NoInputs);
+    const ImVec2 in(18 * S, 18 * S);
+    dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(o, o + size, (C.bg & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 225));
+    dl->AddRect(o + in, o + size - in, C.accent, 12 * S, 0, 2 * S);
+    text(o + (size - measure("Drop to add", 20, Font::Bold)) / 2, "Drop to add", 20, C.text, Font::Bold);
+    ImGui::EndChild();
 }

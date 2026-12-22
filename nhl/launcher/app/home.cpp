@@ -465,6 +465,11 @@ void App::start_game()
     // The server's roster offline needs none of the changes meant for the player's own.
     else if (active_roster(dir.wstring()) == kServerRoster && has_server_roster(dir.wstring()))
         s.env = { { "NHL_TEAM32", "0" }, { "NHL_STOCK_NAMES", "0" }, { "NHL_MORE_LEAGUES", "0" }, { "NHL_MORE_TEAMS", "0" } };
+    // The others are played with the teams and the calendar of their season; a season.txt goes before this.
+    else {
+        const int y = active_roster_season(dir.wstring());
+        s.env = { { "NHL_TEAM32", y >= kFirst32 ? "1" : "0" }, { "NHL_T32_SEASON", std::to_string(std::clamp(y, kFirst32, kLast32)) } };
+    }
     if (!game_run.start(s)) { problem = "NHLLegacy.exe is missing. Install the game again."; connection.stop(); return; }
     away = true;
 }
@@ -529,7 +534,7 @@ void App::draw_photo(ImVec2 o, ImVec2 size)
 namespace {
 struct Item { App::Tab tab; const char* id; const char* label; Icon icon; bool offline; };
 constexpr Item kItems[] = { { App::Tab::Play, "t0", "Play", Icon::Play, false }, { App::Tab::Graphics, "t1", "Graphics", Icon::Screen, false },
-                            { App::Tab::Music, "t2", "Music", Icon::Music, false }, { App::Tab::Mods, "t3", "Mods", Icon::Folder, true },
+                            { App::Tab::Music, "t2", "Music", Icon::Music, false }, { App::Tab::Mods, "t3", "Rosters & mods", Icon::Folder, true },
                             { App::Tab::Settings, "t4", "Settings", Icon::Gear, false },
                             { App::Tab::Help, "t5", "Help", Icon::Info, false } };
 }  // namespace
@@ -740,7 +745,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     if (tab != shown_tab) {
         shown_tab = tab;
         keys = false;
-        if (!grabbed.empty()) { grabbed.clear(); mods.swap(before_grab); }
+        fresh.clear();
         if (tab == Tab::Settings || tab == Tab::Help) enter_settings();
     }
     // A page comes in from the side its menu row lies on, what is inside of one from the right.

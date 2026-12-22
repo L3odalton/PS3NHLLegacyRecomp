@@ -699,10 +699,13 @@ std::vector<ModInfo> list_mods(const std::wstring& install_dir)
         ModInfo m;
         m.name = narrow(it->path().filename().wstring());
         for (auto f = fs::recursive_directory_iterator(it->path(), ec); f != fs::recursive_directory_iterator(); f.increment(ec))
-            if (f->is_regular_file(ec)) m.files++;
+            if (f->is_regular_file(ec)) {
+                m.files++;
+                m.game_files += f->path().parent_path() != it->path() / "roster";
+            }
         m.enabled = ini.get("mods", m.name, "1") != "0";
         m.roster = fs::is_regular_file(it->path() / "roster" / "SYS-DATA", ec);
-        m.season = season_year(it->path().wstring());
+        if (m.roster && !(m.season = season_year(it->path().wstring()))) m.season = std::max(0, roster_season(it->path() / "roster" / "SYS-DATA"));
         out.push_back(std::move(m));
     }
     // Load order: [launcher] mod_order first, then the rest alphabetically.
@@ -765,30 +768,33 @@ std::string compose_hdd0(const std::wstring& install_dir, std::string* summary, 
     struct File { fs::path rel, src; uintmax_t size = 0; fs::file_time_type time; };
     std::map<std::wstring, File> want;
     int from_mods = 0;
-    const bool under = season.empty() && active_roster(install_dir) == kServerRoster && has_server_roster(install_dir);
-    bool season_set = false;            // the server's is in: a mod does not bring another one
+    const std::string active = season.empty() ? active_roster(install_dir) : "";
+    // The season's file belongs to the roster that is played: of the mods only that one's counts.
+    enum class Take { All, NoSeason, Season };
     auto key_of = [](const fs::path& rel) {
         std::wstring key = rel.generic_wstring();
         CharLowerBuffW(key.data(), (DWORD)key.size());
         return key;
     };
-    auto add_tree = [&](const fs::path& root, bool mod) {
+    auto add_tree = [&](const fs::path& root, bool mod, Take take = Take::All) {
         for (auto it = fs::recursive_directory_iterator(root, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
             if (!it->is_regular_file(ec) || shell_junk(it->path())) continue;
             const fs::path rel = it->path().lexically_relative(root);
             const std::wstring key = key_of(rel);
             if (mod && key.rfind(L"roster/", 0) == 0) continue;   // a mod's roster is a save, not a game file (apply_roster)
-            if (season_set && key.rfind(L"usrdir/season/", 0) == 0) continue;
+            if (take != Take::All && (key.rfind(L"usrdir/season/", 0) == 0) != (take == Take::Season)) continue;
             want[key] = { rel, it->path(), it->file_size(ec), it->last_write_time(ec) };
             from_mods += mod;
         }
     };
     add_tree(update, false);
     if (!season.empty()) add_tree(season, true);
-    if (under) { add_tree(inst / "data" / "season", true); season_set = true; }
+    if (active == kServerRoster && has_server_roster(install_dir)) add_tree(inst / "data" / "season", true);
     const std::vector<ModInfo> mods = season.empty() ? list_mods(install_dir) : std::vector<ModInfo>();
     for (auto m = mods.rbegin(); m != mods.rend(); ++m)   // bottom of the list first: the top one wins
-        if (m->enabled) add_tree(inst / "mods" / fs::path(widen(m->name)), true);
+        if (m->enabled) add_tree(inst / "mods" / fs::path(widen(m->name)), true, Take::NoSeason);
+    for (const ModInfo& m : mods)
+        if (m.roster && m.name == active) add_tree(inst / "mods" / fs::path(widen(m.name)), true, Take::Season);
     if (fs::exists(inst / "data" / "trax" / "USRDIR", ec)) add_tree(inst / "data" / "trax", true);   // #318 EA Trax songs, on top
 
     // What is there already stays: placing a season's 13,000 files anew takes 20 seconds, at
@@ -1006,6 +1012,36 @@ std::string ensure_stock_roster(const fs::path& inst, const fs::path& save, cons
     return "";
 }
 }  // namespace
+
+int own_roster_season(const std::wstring& install_dir)
+{
+    const fs::path user = user_dir(install_dir), stash = user / "rosters";
+    const fs::path at = read_text(stash / "active.txt").empty() ? user / "gamedata" / "dev_hdd0" / "home" / "00000001" / "savedata" : stash / roster_key("");
+    const std::wstring prefix = widen(save_title_id(install_dir) + "02");
+    std::error_code ec;
+    fs::path last;
+    fs::file_time_type when;
+    for (auto it = fs::directory_iterator(at, ec); it != fs::directory_iterator(); it.increment(ec)) {
+        const fs::path f = it->path() / "SYS-DATA";
+        if (it->path().filename().wstring().rfind(prefix, 0) != 0 || !fs::is_regular_file(f, ec)) continue;
+        const fs::file_time_type t = fs::last_write_time(f, ec);
+        if (last.empty() || t > when) { last = f; when = t; }
+    }
+    const int y = last.empty() ? 0 : roster_season(last);
+    return y > 0 ? y : 2015;
+}
+
+int active_roster_season(const std::wstring& install_dir)
+{
+    const fs::path inst = install_dir;
+    const std::string r = active_roster(install_dir);
+    std::error_code ec;
+    if (r.empty()) return own_roster_season(install_dir);
+    const fs::path at = r == kServerRoster ? inst / "data" / "season" : inst / "mods" / fs::path(widen(r)), file = at / "roster" / "SYS-DATA";
+    if (!fs::is_regular_file(file, ec)) return own_roster_season(install_dir);     // apply_roster takes that one, too
+    const int y = season_year(at.wstring());
+    return y ? y : std::max(0, roster_season(file));
+}
 
 std::string apply_roster(const std::wstring& install_dir, std::string* summary, const std::wstring& season)
 {
