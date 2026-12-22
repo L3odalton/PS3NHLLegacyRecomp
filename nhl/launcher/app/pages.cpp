@@ -18,7 +18,6 @@ namespace fs = std::filesystem;
 namespace {
 constexpr const char* kFolder = "NHL Legacy";
 constexpr uint64_t kGB = 1ull << 30;   // as Explorer counts
-constexpr const char* kIniHead = "; NHL Legacy native settings. Written by NHLLauncher; hand edits are kept.";
 
 std::string gb(uint64_t n) { return std::to_string(n / kGB) + " GB"; }
 fs::path loaded_update() { std::error_code ec; return fs::temp_directory_path(ec) / "NHL Legacy update 1.01.pkg"; }
@@ -139,6 +138,9 @@ void App::focus_on(const char* id)
     if (focus != id || (!pad_used && !jumping && !ImGui::GetIO().NavVisible)) return;     // with the mouse it waits for the controller's first press
     focus.clear();
     jumping = false;
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    // The item that is left, drawn later in this frame in another window, would take it back.
+    if (g.NavWindow != ImGui::GetCurrentWindow()) g.NavId = 0;
     ImGui::SetKeyboardFocusHere(-1);
     ImGui::SetNavCursorVisible(true);
 }
@@ -596,8 +598,8 @@ void App::draw(ImVec2 o, ImVec2 size)
     const Page now = page;
     area = Area::None;
     const ImGuiContext& g = *ImGui::GetCurrentContext();
-    if (ImGuiWindow* w = ImGui::GetCurrentWindow(); now == Page::Home && g.NavId && g.NavWindow == w) {
-        const ImVec2 c = ImGui::WindowRectRelToAbs(w, w->NavRectRel[ImGuiNavLayer_Main]).GetCenter();
+    if (ImGuiWindow* w = ImGui::GetCurrentWindow(); now == Page::Home && g.NavId && g.NavWindow && g.NavWindow->RootWindowForNav == w) {
+        const ImVec2 c = ImGui::WindowRectRelToAbs(g.NavWindow, g.NavWindow->NavRectRel[ImGuiNavLayer_Main]).GetCenter();
         area = c.y < o.y ? Area::Bar : c.x < o.x + 190 * S ? Area::Menu : Area::Page;
     }
     switch (now) {
@@ -620,9 +622,10 @@ void App::draw(ImVec2 o, ImVec2 size)
     }
     if (!pad_used) return;
     ImVec2 r(o.x + size.x - 16 * S, f.y + bar / 2);
-    if (now == Page::Browse || now == Page::SignIn || now == Page::News) r.x -= hint(r, "B", "Back") + 18 * S;
-    if (now == Page::Home && (area == Area::Page || area == Area::Bar)) r.x -= hint(r, "B", "Menu") + 18 * S;
+    const bool list = !g.OpenPopupStack.empty();
+    if (list || now == Page::Browse || now == Page::SignIn || now == Page::News) r.x -= hint(r, "B", "Back") + 18 * S;
+    else if (now == Page::Home && (area == Area::Page || area == Area::Bar)) r.x -= hint(r, "B", "Menu") + 18 * S;
     if (now == Page::SignIn && keys) r.x -= hint(r, "X", "Delete") + 18 * S;
     r.x -= hint(r, "A", "Select") + 18 * S;
-    if (now == Page::Home) hint(r, "LB  RB", "Pages");
+    if (now == Page::Home && !list) hint(r, "LB  RB", "Pages");
 }

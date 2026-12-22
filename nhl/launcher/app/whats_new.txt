@@ -1,3 +1,6 @@
+1922 | 22 December 2026
+- Graphics has its own page in the new launcher, with presets from Low to Ultra.
+
 1921 | 22 December 2026
 - The launcher tells you when there is an update and what is new in it. It loads it when you press Update.
 - With a controller, up and down in the menu turn the pages and stay in the menu.

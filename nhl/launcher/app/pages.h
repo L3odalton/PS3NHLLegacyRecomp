@@ -1,9 +1,10 @@
 // The launcher's pages: setting the game up, the installation and the removal (pages.cpp),
-// the start page, the sign-in and the way into the game (home.cpp). Graphics, music, mods,
-// patches, settings and help are still in the old launcher.
+// the start page, the sign-in and the way into the game (home.cpp), the graphics
+// (graphics.cpp). Music, mods, patches, settings and help are still in the old launcher.
 #pragma once
 #include <atomic>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -13,6 +14,8 @@
 #include "child.h"
 #include "imgui.h"
 #include "package.h"
+
+inline constexpr const char* kIniHead = "; NHL Legacy native settings. Written by the launcher; hand edits are kept.";
 
 struct SDL_Window;
 struct SDL_Renderer;
@@ -45,6 +48,11 @@ struct App {
     // leave it only at its edge, by the rules in navigate(); Tab goes through all of them.
     enum class Area { None, Menu, Page, Bar };
     void focus_on(const char* id);  // after an item: takes the selection if it is to get it
+    // A page of boxes in columns: up and down stay in their column, left and right change it.
+    // Between begin and end place() is called after every item, in the order it is seen.
+    void columns_begin();
+    void place(const char* id, int column);
+    void columns_end();
     void zone(Area a);              // what is drawn from here on belongs to a; None ends it
     void navigate();                // after everything is drawn
     void drop(const path& p);       // a file or folder dropped on the window
@@ -108,6 +116,9 @@ private:
     struct Release { std::string version, date; std::vector<std::string> items; };
     std::vector<Release> news;      // since the version that is installed
     Area area = Area::None;         // where the selection was when this frame began
+    std::vector<std::vector<const char*>> columns;  // the ids; of this frame
+    int at_column = -1, at_row = -1;
+    bool steered = false;           // columns_end has dealt with this frame's direction
     bool zoned = false, had_popup = false;
     int year = 0;                   // the season on this computer, 0: none
     bool want_play = false, connecting = false, crashed = false, retry = false, to_sign = false;
@@ -117,6 +128,11 @@ private:
     Step step = Step::Choose;
     std::string sign_error, typed;
     bool keys = false;              // the keyboard for the controller is open
+
+    std::map<std::string, std::string> video;       // [video] of nhl_settings.ini
+    void load_video();
+    void set_video(const std::vector<std::pair<const char*, const char*>>& values);
+    void draw_graphics(ImVec2 at, ImVec2 size);
 
     void enter_home();
     void jump(const char* id) { focus = id; jumping = true; }

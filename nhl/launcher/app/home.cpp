@@ -21,7 +21,6 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr const char* kServer = "Legacy Connected";
-constexpr const char* kIniHead = "; NHL Legacy native settings. Written by the launcher; hand edits are kept.";
 constexpr const char* kBind = "127.0.0.1";
 constexpr double kLoadShare = .9;       // the download's part of an update
 
@@ -129,6 +128,7 @@ void App::enter_home()
     server = ini.get("online", "server");
     version = package::installed(dir).version;
     online = ini.get("launcher", "online", server.empty() ? "0" : "1") == "1";
+    load_video();
     std::error_code ec;
     fs::create_directories(dir / "logs", ec);
     go(Page::Home, "play");
@@ -533,11 +533,38 @@ void App::navigate()
     const bool open = !g.OpenPopupStack.empty(), popup = std::exchange(had_popup, open) || open;
     if (page != Page::Home || area == Area::None || popup) return;
     const bool back = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-    const ImGuiDir way = g.NavMoveResultLocal.ID ? ImGuiDir_None : pressed_way();
+    const ImGuiDir way = g.NavMoveResultLocal.ID || std::exchange(steered, false) ? ImGuiDir_None : pressed_way();
     if (area == Area::Menu && way == ImGuiDir_Right) enter = true;
     else if (area == Area::Page && way == ImGuiDir_Up) jump("theme");
     else if (area == Area::Bar && way == ImGuiDir_Down) enter = true;
     else if ((area == Area::Page && way == ImGuiDir_Left) || (area != Area::Menu && back)) jump(kItems[(int)tab].id);
+}
+
+void App::columns_begin()
+{
+    columns.clear();
+    at_column = at_row = -1;
+    // In an open list (no area) the library's own up and down are right.
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, area != Area::None && pressed_way() != ImGuiDir_None);
+}
+
+void App::place(const char* id, int column)
+{
+    focus_on(id);
+    if ((int)columns.size() <= column) columns.resize(column + 1);
+    if (ImGui::IsItemFocused()) { at_column = column; at_row = (int)columns[column].size(); }
+    columns[column].push_back(id);
+}
+
+void App::columns_end()
+{
+    ImGui::PopItemFlag();
+    const ImGuiDir way = pressed_way();
+    if (at_column < 0 || way == ImGuiDir_None || area != Area::Page) return;
+    const int c = at_column + (way == ImGuiDir_Right) - (way == ImGuiDir_Left), r = at_row + (way == ImGuiDir_Down) - (way == ImGuiDir_Up);
+    if (c < 0 || r < 0) return;     // the page's edge: navigate() goes on
+    steered = true;
+    if (c < (int)columns.size() && r < (int)columns[at_column].size()) jump(columns[c][std::min(r, (int)columns[c].size() - 1)]);
 }
 
 void App::draw_play(ImVec2 o, ImVec2 size)
@@ -645,6 +672,7 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     const ImVec2 at = o + ImVec2(side, 0), in(size.x - side, size.y);
     zone(Area::Page);
     if (tab == Tab::Play) { draw_play(at, in); zone(Area::None); return; }
+    if (tab == Tab::Graphics) { draw_graphics(at, in); zone(Area::None); return; }
     if (std::exchange(enter, false)) jump("old");
     // Until these pages are here the old launcher has them.
     text(at + ImVec2(40 * S, 28 * S), title, 26, C.text, Font::Bold);

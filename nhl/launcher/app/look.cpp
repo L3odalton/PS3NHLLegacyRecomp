@@ -275,6 +275,76 @@ bool choice(const char* id, ImVec2 at, ImVec2 size, const char* a, const char* b
     return *first != was;
 }
 
+bool toggle(const char* id, ImVec2 at, ImVec2 room, bool* v)
+{
+    const ImVec2 size(40 * S, 20 * S);
+    ImGui::SetCursorScreenPos(at);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
+    const bool hit = ImGui::InvisibleButton(id, room, ImGuiButtonFlags_EnableNav);
+    ImGui::PopStyleColor();
+    at = at + ImVec2(room.x - size.x, (room.y - size.y) / 2);
+    if (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible) {
+        const ImVec2 d(4 * S, 4 * S);
+        ImGui::GetWindowDrawList()->AddRect(at - d, at + size + d, ImGui::GetColorU32(ImGuiCol_NavCursor), size.y / 2 + d.y, 0, 2 * S);
+    }
+    if (hit) *v = !*v;
+    const bool over = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float r = size.y / 2;
+    if (*v) dl->AddRectFilled(at, at + size, over ? C.fill_hover : C.fill, r);
+    else {
+        if (over) dl->AddRectFilled(at, at + size, C.hover, r);
+        dl->AddRect(at, at + size, C.dim, r, 0, S);
+    }
+    dl->AddCircleFilled(at + ImVec2(*v ? size.x - r : r, r), *v ? 7 * S : 6 * S, *v ? kWhite : C.dim);
+    return hit;
+}
+
+int dropdown(const char* id, ImVec2 at, ImVec2 size, const std::string& now, const std::vector<const char*>& names, int chosen)
+{
+    ImGui::PushID(id);
+    const bool open = ImGui::IsPopupOpen("list");
+    ImGui::SetCursorScreenPos(at);
+    if (ImGui::InvisibleButton("box", size, ImGuiButtonFlags_EnableNav)) ImGui::OpenPopup("list");
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(at, at + size, ImGui::IsItemHovered() || open ? C.hover : C.bg, 4 * S);
+    dl->AddRect(at, at + size, C.edge, 4 * S, 0, S);
+    text(at + ImVec2(10 * S, (size.y - measure(now, 14).y) / 2), now, 14, C.text);
+    const ImVec2 c = at + ImVec2(size.x - 14 * S, size.y / 2), v[] = { c + ImVec2(-3.5f * S, -1.8f * S), c + ImVec2(0, 1.8f * S), c + ImVec2(3.5f * S, -1.8f * S) };
+    dl->AddPolyline(v, 3, C.text, 0, 1.3f * S);
+
+    // Below the box, or above it where the window ends.
+    const float in = 4 * S, rh = 30 * S, h = names.size() * rh + 2 * in;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float below = at.y + size.y + 2 * S, above = at.y - h - 2 * S;
+    ImGui::SetNextWindowPos(ImVec2(at.x, below + h <= vp->Pos.y + vp->Size.y ? below : std::max(vp->Pos.y, above)));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, C.panel);
+    ImGui::PushStyleColor(ImGuiCol_Border, C.edge);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, S);
+    int picked = -1;
+    if (ImGui::BeginPopup("list")) {
+        const ImVec2 o = ImGui::GetCursorScreenPos(), row(size.x - 2 * in, rh);
+        ImGui::Dummy(ImVec2(size.x, h));
+        for (int i = 0; i < (int)names.size(); i++) {
+            const ImVec2 a = o + ImVec2(in, in + i * rh);
+            ImGui::SetCursorScreenPos(a);
+            ImGui::PushID(i);
+            if (ImGui::InvisibleButton("name", row, ImGuiButtonFlags_EnableNav)) picked = i;
+            ImGui::PopID();
+            if (i == std::max(chosen, 0)) ImGui::SetItemDefaultFocus();
+            if (i == chosen || ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(a, a + row, i == chosen ? C.fill : C.hover, 4 * S);
+            text(a + ImVec2(7 * S, (rh - measure(names[i], 14).y) / 2), names[i], 14, i == chosen ? kWhite : C.text);
+        }
+        if (picked >= 0) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    ImGui::PopID();
+    return picked;
+}
+
 bool menu_item(const char* id, ImVec2 at, ImVec2 size, Icon i, const std::string& label, bool chosen)
 {
     const ImVec2 in(8 * S, 3 * S);          // room for the selection's frame
