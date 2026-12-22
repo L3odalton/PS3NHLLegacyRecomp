@@ -331,7 +331,7 @@ void App::start_game()
     if (online)
         s.env = { { "PS3_NET_REDIRECT", kBind }, { "PSNR_SERVER", kBind }, { "PS3_NET_ONLINE", "1" }, { "PS3_NP_ONLINE_ID", name },
                   { "NHL_GM_CONNECTED", "1" }, { "NHL_OT_REALTIME", "1" }, { "NHL_JERSEY_CAP", "1" },
-                  { "NHL_TEAM32", "0" /* the season's own file turns it on */ }, { "NHL_STOCK_NAMES", "0" }, { "NHL_MORE_LEAGUES", "0" } };
+                  { "NHL_TEAM32", "0" /* the season's own file turns it on */ }, { "NHL_STOCK_NAMES", "0" }, { "NHL_MORE_LEAGUES", "0" }, { "NHL_MORE_TEAMS", "0" } };
     if (!game_run.start(s)) { problem = "NHLLegacy.exe is missing. Install the game again."; connection.stop(); return; }
     away = true;
 }
