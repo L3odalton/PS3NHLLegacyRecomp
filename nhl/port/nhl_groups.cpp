@@ -144,6 +144,18 @@ extern "C" void nhl_t32_league_season(ppu_context* ctx)
     nhl_t32_k = k;
 }
 
+/* [NHL-LC] The game counts its seasons from 2015 and the 32-team patch moves only some of the places that show
+ * them. The stats table of a player and the lists of award winners print the year from the data, so the season
+ * on screen read 2015/2016 there. Years from 2015 on are the league's own seasons and move with it; earlier
+ * ones are real seasons from the game's data and stay. `r` holds the first year, r + 1 the second.
+ * Hooks: tools/nhl_hooks_data.py, tag NHL-YEAR, in func_00370E84 (stats), func_002C2940 and func_002C2214. */
+extern "C" void nhl_t32_show_years(ppu_context* ctx, int r)
+{
+    if (!nhl_t32_on || (int32_t)ctx->gpr[r] < 2015) return;
+    ctx->gpr[r] += nhl_t32_k;
+    ctx->gpr[r + 1] += nhl_t32_k;
+}
+
 /* [NHL-335] clinch letters for pack leagues. func_0037CFC4 (standings view: DB query at view+8, col 9 =
  * league-local team, col 0x88 = stored status 3 X / 4 Y / 5 Z, 0..2 none) hooked at its return. The
  * stored status is wrong for pack leagues (tmplay80/83: every East team X at GP 51), so it is

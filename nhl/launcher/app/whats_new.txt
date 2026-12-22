@@ -1,3 +1,6 @@
+1.0.4 | 23 December 2026
+- Fixed: a player's season statistics and the award winners showed the season as 2015/2016.
+
 1.0.3 | 22 December 2026
 - Fixed: advancing a period in an online league did not start.
 
