@@ -20,7 +20,8 @@ struct SDL_Texture;
 
 struct App {
     using path = std::filesystem::path;
-    enum class Page { Setup, Browse, Installing, Home, SignIn, Remove, Removed };
+    enum class Page { Setup, Browse, Installing, Home, SignIn, News, Remove, Removed };
+    enum class Tab { Play, Graphics, Music, Mods, Patches, Settings, Help };
     enum class Pick { Iso, GameFolder, Update, Target };
 
     SDL_Window* window = nullptr;
@@ -40,6 +41,12 @@ struct App {
     void poll();                    // takes in what threads and helpers have done; every turn of the loop
     void draw(ImVec2 at, ImVec2 size);
     float draw_account(ImVec2 right);   // in the window's bar; returns its width
+    // The start page has three areas. The arrows and the D-pad stay in the one they are in and
+    // leave it only at its edge, by the rules in navigate(); Tab goes through all of them.
+    enum class Area { None, Menu, Page, Bar };
+    void focus_on(const char* id);  // after an item: takes the selection if it is to get it
+    void zone(Area a);              // what is drawn from here on belongs to a; None ends it
+    void navigate();                // after everything is drawn
     void drop(const path& p);       // a file or folder dropped on the window
     void picked(Pick what, const path& p);
     void save_theme();
@@ -76,7 +83,6 @@ private:
     std::string focus;              // the item that gets the focus next
 
     // the start page and the sign-in
-    enum class Tab { Play, Graphics, Music, Mods, Patches, Settings, Help };
     enum class Link { Out, Checking, In, Unreachable, Old };
     enum class Step { Choose, Browser, Code, Server };
     Tab tab = Tab::Play;
@@ -93,10 +99,16 @@ private:
     double load = -1;               // of the season; below 0: nothing is loading
     bool loaded = false;            // this look at the season had to load it
     double update_load = -1;        // of the launcher's update, the same way
-    double update_share = 0;        // what the download was of the whole update
+
     bool to_update = false;         // it is to be put in place as soon as nothing else works
     bool update_failed = false;
-    bool updated = false;           // started by an update just now
+    bool update_there = false;      // the server has another build; newer_version names it
+    bool getting = false;           // the player wants it: the helper loads it
+    std::string version, newer_version;
+    struct Release { std::string version, date; std::vector<std::string> items; };
+    std::vector<Release> news;      // since the version that is installed
+    Area area = Area::None;         // where the selection was when this frame began
+    bool zoned = false, had_popup = false;
     int year = 0;                   // the season on this computer, 0: none
     bool want_play = false, connecting = false, crashed = false, retry = false, to_sign = false;
     std::string problem;            // on the start page
@@ -117,6 +129,9 @@ private:
     void sign_out();
     void catch_up();                // the launcher's update, then the season
     void newer_done();
+    void get_update();
+    void read_news();
+    void draw_news(ImVec2 at, ImVec2 size);
     void put_update();
     void update_over();
     bool turned_away(const std::string& code, bool playing);
@@ -143,7 +158,6 @@ private:
     void load_update();
     void install();
     void remove();
-    void focus_on(const char* id);
     void go(Page p, const char* first);
 
     void draw_setup(ImVec2 at, ImVec2 size);

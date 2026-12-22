@@ -26,6 +26,7 @@ PS3 = os.path.join(ROOT, "ps3recomp", "ps3recomp-master")
 EBOOT = os.path.join(ROOT, "bin", "EBOOT_v101.elf")
 EBOOT_SHA256 = "2468698aca9c512c284384f2d8f5a78dd07599da37aafe3a24ef65c23b6e5179"
 PORT = os.path.join(ROOT, "nhl", "port")
+NEWS = os.path.join(ROOT, "nhl", "launcher", "app", "whats_new.txt")
 STAMP = os.path.join(PORT, "recompiled", "lift.stamp")
 
 # FFmpeg, the EALayer3 encoder, SDL3, Microsoft's runtime and the licences, as the port's
@@ -176,8 +177,12 @@ def get_parts(program):
 
 
 def version():
-    r = subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-    return r.stdout.strip() if r.returncode == 0 else time.strftime("%Y-%m-%d")
+    """The number at the top of whats_new.txt, which the launcher shows its player."""
+    with open(NEWS, encoding="utf-8") as f:
+        number = f.readline().split("|")[0].strip()
+    if not number.isdigit():
+        sys.exit(f"{NEWS} does not start with a version")
+    return number
 
 
 def main():
@@ -204,6 +209,7 @@ def main():
     run("go", "build", "-o", os.path.join(program, "lcconnect.exe"), "./cmd/lcconnect", cwd=os.path.abspath(a.server),
         env=os.environ | {"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"})
     get_parts(program)
+    shutil.copy2(NEWS, program)
     shutil.copy2(os.path.join(ROOT, "nhl", "build", "NHLLegacy.exe"), program)
     shutil.copy2(os.path.join(ROOT, "nhl", "build_launcher", "NHLLauncher.exe"), program)
 

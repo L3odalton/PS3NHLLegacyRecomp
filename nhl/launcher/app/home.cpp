@@ -127,6 +127,7 @@ void App::enter_home()
     Ini ini;
     ini.load((dir / "nhl_settings.ini").wstring());
     server = ini.get("online", "server");
+    version = package::installed(dir).version;
     online = ini.get("launcher", "online", server.empty() ? "0" : "1") == "1";
     std::error_code ec;
     fs::create_directories(dir / "logs", ec);
@@ -139,8 +140,6 @@ void App::enter_home()
             SDL_DestroySurface(s);
             if (photo) break;
         }
-    // One that was loaded while the game was played offline.
-    if (!updated && fs::exists(dir / "data" / "launcher" / "update.exe", ec)) { to_update = true; update_share = 0; }
     look_up();
 }
 
@@ -227,6 +226,7 @@ void App::sign_out()
     season.stop();
     newer.stop();
     load = update_load = -1;
+    update_there = getting = update_failed = false;
     link = Link::Out;
     name.clear();
     sign_error.clear();
@@ -236,16 +236,44 @@ void App::sign_out()
 
 // ---- the launcher's update --------------------------------------------------------
 
-// Everything the server wants us to have: its build of the launcher and the game, and then
-// its season. Offline the update is only loaded, and put in place at the next start.
+// Does the server have another build of the launcher and the game? The player is told and
+// decides; online there is no playing without it. If not, the season follows.
 void App::catch_up()
 {
     if (newer.on() || season.on() || to_update || (busy() && job == Job::Update)) return;
     problem.clear();
     update_failed = false;
     newer_reply.clear();
-    update_share = 0;
     if (!helper(newer, { "launcher", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id }, "update.log")) newer_done();
+}
+
+void App::get_update()
+{
+    if (getting || to_update || busy()) return;
+    newer.stop();                   // a look that is still under way
+    problem.clear();
+    crashed = update_failed = false;
+    getting = true;
+    update_load = 0;
+    newer_reply.clear();
+    if (!helper(newer, { "launcher", "-load", "-watch-stdin", "-server", server, "-dir", plat::utf8(dir / "data" / "launcher"), "-id", package::installed(dir).id }, "update.log")) newer_done();
+}
+
+// whats_new.txt: "<version> | <date>", then a line "- ..." for each thing that is new.
+void App::read_news()
+{
+    news.clear();
+    const long have = atol(version.c_str());
+    std::ifstream f(dir / "data" / "launcher" / "whats_new.txt");
+    bool take = false;
+    for (std::string l; std::getline(f, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (l.rfind("- ", 0) == 0) { if (take) news.back().items.push_back(l.substr(2)); continue; }
+        const size_t bar = l.find(" | ");
+        if (bar == std::string::npos) continue;
+        take = atol(l.c_str()) > have;
+        if (take) news.push_back({ l.substr(0, bar), l.substr(bar + 3), {} });
+    }
 }
 
 // The server knows us no longer, or does not answer. playing: the player waits for the game.
@@ -262,28 +290,27 @@ bool App::turned_away(const std::string& code, bool playing)
 
 void App::newer_done()
 {
+    const bool got = std::exchange(getting, false), playing = std::exchange(want_play, false);
     update_load = -1;
     const std::string code = field_of(newer_reply, "code");
-    const bool good = field_of(newer_reply, "linked") == "true" && field_of(newer_reply, "error").empty();
-    if (good && field_of(newer_reply, "update") != "true") {
+    if (field_of(newer_reply, "linked") == "true" && field_of(newer_reply, "error").empty()) {
         link = Link::In;
-        updated = false;
+        update_there = field_of(newer_reply, "update") == "true";
+        if (update_there && got) { to_update = true; return; }
+        if (update_there) { newer_version = field_of(newer_reply, "version"); read_news(); return; }
+        want_play = playing && online;
         if (online) get_season();
-        else want_play = false;
         return;
     }
-    const bool playing = std::exchange(want_play, false);
-    if (good && !updated) { to_update = online; return; }
-    if (!good && turned_away(code, playing && online)) return;
-    // Also when the update that was just put in place is again not the server's.
-    updated = false;
-    update_failed = online;
-    if (online) problem = code == "full" ? "The drive is full." : "The update failed.";
+    const bool told = turned_away(code, playing && online);
+    if (got && !(told && online)) { update_failed = true; problem = code == "full" ? "The drive is full." : "The update failed."; }
+    else if (!told && online) { retry = true; problem = words(code); }
 }
 
 void App::put_update()
 {
     to_update = false;
+    update_there = false;
     job = Job::Update;
     work_error.clear();
     program_frac = 0;
@@ -301,8 +328,7 @@ void App::put_update()
 void App::update_over()
 {
     if (work_error.empty() && plat::start(dir / package::kLauncher, { "--updated" }, dir)) { quit = true; return; }
-    if (!online) return;
-    update_failed = true;
+    update_there = update_failed = true;
     problem = "The update failed.";
 }
 
@@ -444,7 +470,7 @@ void App::poll_home()
     while (newer.line(l)) {
         if (l.empty()) continue;
         newer_reply = l;
-        if (const std::string d = field_of(l, "done"); !d.empty()) { update_load = atof(d.c_str()); update_share = kLoadShare; want_play = false; }
+        if (const std::string d = field_of(l, "done"); !d.empty()) { update_load = atof(d.c_str()); }
     }
     if (newer.ended(code)) newer_done();
     if (to_update && !busy() && !away && !connecting && !season.on()) put_update();
@@ -475,33 +501,85 @@ void App::draw_photo(ImVec2 o, ImVec2 size)
     dl->AddRectFilledMultiColor(ImVec2(o.x, y), end, shade(0), shade(0), shade(.88f), shade(.88f));
 }
 
+namespace {
+struct Item { App::Tab tab; const char* id; const char* label; Icon icon; bool offline; };
+constexpr Item kItems[] = { { App::Tab::Play, "t0", "Play", Icon::Play, false }, { App::Tab::Graphics, "t1", "Graphics", Icon::Screen, false },
+                            { App::Tab::Music, "t2", "Music", Icon::Music, false }, { App::Tab::Mods, "t3", "Mods", Icon::Folder, true },
+                            { App::Tab::Patches, "t4", "Game patches", Icon::Shield, true }, { App::Tab::Settings, "t5", "Settings", Icon::Gear, false },
+                            { App::Tab::Help, "t6", "Help", Icon::Info, false } };
+
+// The arrow or D-pad direction asked for in this frame; Tab is none.
+ImGuiDir pressed_way()
+{
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    return g.NavMoveSubmitted ? g.NavMoveDir : ImGuiDir_None;
+}
+}  // namespace
+
+void App::zone(Area a)
+{
+    if (zoned) ImGui::PopItemFlag();
+    zoned = a != Area::None;
+    if (zoned) ImGui::PushItemFlag(ImGuiItemFlags_NoNav, area != Area::None && a != area && pressed_way() != ImGuiDir_None);
+}
+
+// The edges of the areas: from the menu right into the page, from the page left into the menu
+// and up into the window's bar, from the bar down into the page. B and Escape lead back to the
+// menu. Up and down never leave the menu.
+void App::navigate()
+{
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    // The B that closes the avatar's menu is not also one for the page.
+    const bool open = !g.OpenPopupStack.empty(), popup = std::exchange(had_popup, open) || open;
+    if (page != Page::Home || area == Area::None || popup) return;
+    const bool back = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    const ImGuiDir way = g.NavMoveResultLocal.ID ? ImGuiDir_None : pressed_way();
+    if (area == Area::Menu && way == ImGuiDir_Right) enter = true;
+    else if (area == Area::Page && way == ImGuiDir_Up) jump("theme");
+    else if (area == Area::Bar && way == ImGuiDir_Down) enter = true;
+    else if ((area == Area::Page && way == ImGuiDir_Left) || (area != Area::Menu && back)) jump(kItems[(int)tab].id);
+}
+
 void App::draw_play(ImVec2 o, ImVec2 size)
 {
     draw_photo(o, size);
     const Dark dark;
     const float w = 260 * S, x = o.x + 40 * S;
     float y = o.y + size.y - 40 * S - 54 * S;
-    const bool placing = to_update || (busy() && job == Job::Update), updating = placing || (online && update_load >= 0);
-    const bool starting = (busy() && job == Job::Prepare) || connecting || want_play, loading = updating || (online && load >= 0);
+    const bool placing = to_update || (busy() && job == Job::Update), updating = placing || update_load >= 0;
+    const bool starting = (busy() && job == Job::Prepare) || connecting || want_play, loading = online && load >= 0;
     const bool lost = online && link == Link::Unreachable, old = online && link == Link::Old;
+    const bool failed = update_failed && !problem.empty() && !updating, offer = update_there && !updating && !update_failed;
+    const bool again = lost || (online && (failed || (retry && !problem.empty())));
 
-    const char* label = old ? "Open website" : lost || ((retry || update_failed) && !problem.empty() && online) ? "Try again" : starting && !loading ? "Starting" : "Play";
-    const bool ready = !starting && !loading && !busy() && !(online && link == Link::Checking);
+    const char* label = old ? "Open website" : again ? "Try again" : online && offer ? "Update" : starting && !loading ? "Starting" : "Play";
+    // Offline the game can be played while an update is loaded; it is put in place afterwards.
+    const bool ready = !starting && !loading && !busy() && !placing && !(online && (updating || link == Link::Checking));
     if (button("play", ImVec2(x, y), ImVec2(w, 54 * S), label, Kind::Primary, ready, 19)) {
         if (old) SDL_OpenURL(web.c_str());
         else if (lost) look_up();
-        else if (retry && !problem.empty() && online) { retry = false; catch_up(); }
-        else if (update_failed && !problem.empty() && online) catch_up();
+        else if (online && (failed || offer)) get_update();
+        else if (again) { retry = false; catch_up(); }
         else play();
     }
-    if (std::exchange(enter, false)) jump(ready ? "play" : starting ? "t0" : "mode");
+    if (std::exchange(enter, false)) jump(ready ? "play" : starting || placing ? kItems[0].id : "mode");
     if (ready) focus_on("play");
-    if (update_failed && online && !web.empty() && !lost && !updating) {
-        const std::string t = "Open website";
-        if (button("site", ImVec2(x + w + 12 * S, y), ImVec2(button_width(t) + 18 * S, 54 * S), t, Kind::Quiet)) SDL_OpenURL(web.c_str());
+    float bx = x + w + 12 * S;
+    auto beside = [&](const char* id, const char* t, bool on = true) {
+        const float bw = button_width(t) + 18 * S;
+        const bool hit = button(id, ImVec2(bx, y), ImVec2(bw, 54 * S), t, Kind::Quiet, on);
+        focus_on(id);
+        bx += bw + 12 * S;
+        return hit;
+    };
+    if (failed && !lost) {
+        if (!online && beside("again", "Try again", !starting && !busy())) get_update();
+        if (!web.empty() && beside("site", "Open website")) SDL_OpenURL(web.c_str());
     } else if (crashed) {
-        const std::string t = "Create bug report";
-        if (button("report", ImVec2(x + w + 12 * S, y), ImVec2(button_width(t) + 18 * S, 54 * S), t, Kind::Quiet, !busy())) report();
+        if (beside("report", "Create bug report", !busy())) report();
+    } else if (offer && !lost && !old) {
+        if (!online && beside("update", "Update", !starting && !busy())) get_update();
+        if (!news.empty() && beside("news", "What's new", !starting)) go(Page::News, "update");
     }
 
     y -= 12 * S + 38 * S;
@@ -518,26 +596,22 @@ void App::draw_play(ImVec2 o, ImVec2 size)
 
     std::string say;
     bool bad = true;
-    const double done = !updating ? load : placing ? update_share + (1 - update_share) * program_frac * busy() : update_load * update_share;
+    const double done = !updating ? load : placing ? kLoadShare + (1 - kLoadShare) * program_frac * busy() : update_load * kLoadShare;
     if (updating) { say = "Updating, " + std::to_string((int)(done * 100)) + "%"; bad = false; }
     else if (loading) { say = "Downloading season " + season_name(year) + ", " + std::to_string((int)(load * 100)) + "%"; bad = false; }
     else if (old) say = "This launcher is out of date. Download the new one.";
     else if (lost) say = std::string(kServer) + " is not reachable.";
     else if (!problem.empty()) say = problem;
     else if (crashed) say = "The game crashed.";
+    else if (offer) { say = "Version " + newer_version + " is available."; bad = false; }
     if (say.empty()) return;
-    if (loading) { y -= 26 * S; look::progress(ImVec2(x, y), w, done); y += 6 * S; }
+    if (updating || loading) { y -= 26 * S; look::progress(ImVec2(x, y), w, done); y += 6 * S; }
     const float room = size.x - 80 * S;
     text(ImVec2(x, y - 16 * S - measure(say, 14, Font::Regular, room).y), say, 14, bad ? IM_COL32(0xf1, 0xa1, 0xa3, 255) : IM_COL32(0xcc, 0xcc, 0xcc, 255), Font::Regular, room);
 }
 
 void App::draw_home(ImVec2 o, ImVec2 size)
 {
-    struct Item { Tab tab; const char* id; const char* label; Icon icon; bool offline; };
-    static constexpr Item kItems[] = { { Tab::Play, "t0", "Play", Icon::Play, false }, { Tab::Graphics, "t1", "Graphics", Icon::Screen, false },
-                                       { Tab::Music, "t2", "Music", Icon::Music, false }, { Tab::Mods, "t3", "Mods", Icon::Folder, true },
-                                       { Tab::Patches, "t4", "Game patches", Icon::Shield, true }, { Tab::Settings, "t5", "Settings", Icon::Gear, false },
-                                       { Tab::Help, "t6", "Help", Icon::Info, false } };
     const float side = 190 * S;
     ImGuiContext& g = *ImGui::GetCurrentContext();
     // LB and RB turn the menu's pages.
@@ -546,36 +620,31 @@ void App::draw_home(ImVec2 o, ImVec2 size)
         int i = (int)tab;
         do i = (i + d + n) % n; while (kItems[i].offline && online);
         tab = kItems[i].tab;
-        enter = true;
+        if (area == Area::Menu) jump(kItems[i].id);
+        else enter = true;
     }
-    // Left and right lead between the menu and the page, wherever the two selected things are:
-    // the general rule looks for a neighbour at the same height and finds none.
-    const ImGuiDir way = g.NavMoveSubmitted ? g.NavMoveDir : ImGuiDir_None;
-    bool in_menu = false;
     ImGui::GetWindowDrawList()->AddRectFilled(o, o + ImVec2(side, size.y), C.side);
     float y = o.y + 10 * S;
     const char* title = "";
+    zone(Area::Menu);
     for (const Item& i : kItems) {
         if (i.offline && online) { if (tab == i.tab) tab = Tab::Play; continue; }
-        if (menu_item(i.id, ImVec2(o.x, y), ImVec2(side, 40 * S), i.icon, i.label, tab == i.tab)) tab = i.tab;
-        in_menu |= ImGui::IsItemFocused();
+        if (menu_item(i.id, ImVec2(o.x, y), ImVec2(side, 40 * S), i.icon, i.label, tab == i.tab)) {
+            tab = i.tab;
+            focus.clear();
+            if (!ImGui::IsMouseReleased(0)) enter = true;   // A and Enter go into the page
+        }
+        if (ImGui::IsItemFocused() && g.NavJustMovedToId == ImGui::GetItemID()) {
+            tab = i.tab;            // the page follows the selection, which stays here:
+            focus.clear();          // no button that was still to get it takes it now
+        }
         focus_on(i.id);
         if (tab == i.tab) title = i.label;
         y += 40 * S;
     }
     const ImVec2 at = o + ImVec2(side, 0), in(size.x - side, size.y);
-    if (in_menu && way == ImGuiDir_Right) { ImGui::NavMoveRequestCancel(); enter = true; }
-    auto back_left = [&] {
-        ImGuiWindow* w = ImGui::GetCurrentWindow();
-        if (way != ImGuiDir_Left || in_menu || g.NavWindow != w) return;
-        const ImRect from = ImGui::WindowRectRelToAbs(w, w->NavRectRel[ImGuiNavLayer_Main]);
-        if (from.Min.x < at.x || from.Min.y < at.y) return;                 // the window's bar has its own row
-        const ImGuiNavItemData& to = g.NavMoveResultLocal;
-        if (to.ID && ImGui::WindowRectRelToAbs(w, to.RectRel).Min.x >= at.x) return;
-        ImGui::NavMoveRequestCancel();
-        jump(kItems[(int)tab].id);
-    };
-    if (tab == Tab::Play) { draw_play(at, in); back_left(); return; }
+    zone(Area::Page);
+    if (tab == Tab::Play) { draw_play(at, in); zone(Area::None); return; }
     if (std::exchange(enter, false)) jump("old");
     // Until these pages are here the old launcher has them.
     text(at + ImVec2(40 * S, 28 * S), title, 26, C.text, Font::Bold);
@@ -583,7 +652,49 @@ void App::draw_home(ImVec2 o, ImVec2 size)
     const std::string t = "Open the old launcher";
     if (button("old", at + ImVec2(40 * S, 104 * S), ImVec2(button_width(t), 40 * S), t, Kind::Primary) && plat::start(dir / "NHLLauncher.exe", {}, dir)) quit = true;
     focus_on("old");
-    back_left();
+    zone(Area::None);
+}
+
+// What is new since the installed version, newest first.
+void App::draw_news(ImVec2 o, ImVec2 size)
+{
+    const float w = std::min(600 * S, size.x - 40 * S), pad = 32 * S, in = w - 2 * pad, item = in - 18 * S;
+    float need = 0;
+    for (const Release& r : news) {
+        need += 34 * S;
+        for (const std::string& i : r.items) need += measure(i, 14, Font::Regular, item).y + 6 * S;
+        need += 14 * S;
+    }
+    const float around = 26 * S + 44 * S + 16 * S + 42 * S + pad, list = std::min(need, size.y - around - 32 * S), h = around + list;
+    const ImVec2 a(o.x + std::round((size.x - w) / 2), o.y + std::round((size.y - h) / 2));
+    panel(a, a + ImVec2(w, h));
+    text(a + ImVec2(pad, 26 * S), "What's new", 20, C.text, Font::Bold);
+
+    ImGui::SetCursorScreenPos(a + ImVec2(pad, 70 * S));
+    ImGui::BeginChild("news", ImVec2(in + 14 * S, list), ImGuiChildFlags_None, ImGuiWindowFlags_NoNav);
+    // The two buttons are side by side, so up and down are free for the text.
+    const int turn = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown) || ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1
+                   : ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) || ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? -1 : 0;
+    if (turn) ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + turn * 60 * S, 0.0f, ImGui::GetScrollMaxY()));
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    for (const Release& r : news) {
+        text(p, "Version " + r.version, 14, C.text, Font::Bold);
+        text(ImVec2(p.x + in - measure(r.date, 14).x, p.y), r.date, 14, C.dim);
+        p.y += 34 * S;
+        for (const std::string& i : r.items) {
+            ImGui::GetWindowDrawList()->AddCircleFilled(p + ImVec2(5 * S, 10 * S), 2 * S, C.text);
+            p.y += text(p + ImVec2(18 * S, 0), i, 14, C.text, Font::Regular, item).y + 6 * S;
+        }
+        p.y += 14 * S;
+    }
+    ImGui::Dummy(ImVec2(1, need));
+    ImGui::EndChild();
+
+    const float half = (in - 12 * S) / 2, y = a.y + h - pad - 42 * S;
+    if (button("update", ImVec2(a.x + pad, y), ImVec2(half, 42 * S), "Update", Kind::Primary, !busy(), 15)) { go(Page::Home, "play"); get_update(); }
+    focus_on("update");
+    if (button("back", ImVec2(a.x + pad + half + 12 * S, y), ImVec2(half, 42 * S), "Back", Kind::Quiet, true, 15)
+        || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) go(Page::Home, "news");
 }
 
 // The keyboard for a controller, inside the card.

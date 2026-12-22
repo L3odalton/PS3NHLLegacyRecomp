@@ -100,7 +100,6 @@ void App::start(const std::vector<std::string>& args, const path& exe)
     bool removing = false;
     for (size_t i = 0; i < args.size(); i++) {
         if (args[i] == "--remove" && i + 1 < args.size()) { dir = plat::from_utf8(args[++i]); removing = true; }
-        else if (args[i] == "--updated") updated = true;
         else if (args[i] == "--program" && i + 1 < args.size()) program = plat::from_utf8(args[++i]);
     }
     source = package::find(exe, program);
@@ -134,10 +133,10 @@ void App::go(Page p, const char* first)
     focus = first;
 }
 
-// The controller needs a place to start on every page; the mouse does not.
+// The controller and the keys need a place to start on every page; the mouse does not.
 void App::focus_on(const char* id)
 {
-    if (focus != id || (!pad_used && !jumping)) return;     // with the mouse it waits for the controller's first press
+    if (focus != id || (!pad_used && !jumping && !ImGui::GetIO().NavVisible)) return;     // with the mouse it waits for the controller's first press
     focus.clear();
     jumping = false;
     ImGui::SetKeyboardFocusHere(-1);
@@ -589,22 +588,41 @@ void App::draw_remove(ImVec2 o, ImVec2 size)
 
 void App::draw(ImVec2 o, ImVec2 size)
 {
-    const float bar = pad ? 40 * S : 0;
+    // As on the website: always in sight, the version on the left. The buttons are shown to
+    // whoever used a controller last.
+    const bool ours = page == Page::Home || page == Page::SignIn || page == Page::News;
+    const float bar = 29 * S;
     const ImVec2 in(size.x, size.y - bar);
     const Page now = page;
+    area = Area::None;
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    if (ImGuiWindow* w = ImGui::GetCurrentWindow(); now == Page::Home && g.NavId && g.NavWindow == w) {
+        const ImVec2 c = ImGui::WindowRectRelToAbs(w, w->NavRectRel[ImGuiNavLayer_Main]).GetCenter();
+        area = c.y < o.y ? Area::Bar : c.x < o.x + 190 * S ? Area::Menu : Area::Page;
+    }
     switch (now) {
     case Page::Setup: draw_setup(o, in); break;
     case Page::Browse: draw_list(o, in); break;
     case Page::Installing: draw_installing(o, in); break;
     case Page::Home: draw_home(o, in); break;
     case Page::SignIn: draw_sign(o, in); break;
+    case Page::News: draw_news(o, in); break;
     case Page::Remove:
     case Page::Removed: draw_remove(o, in); break;
     }
-    if (!pad) return;
-    ImVec2 r(o.x + size.x - 20 * S, o.y + size.y - bar / 2);
-    if (now == Page::Browse || now == Page::SignIn) r.x -= hint(r, "B", "Back") + 18 * S;
+    const ImVec2 f(o.x, o.y + size.y - bar);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(f, o + size, C.side);
+    dl->AddRectFilled(f, ImVec2(o.x + size.x, f.y + std::max(1.0f, std::floor(S))), C.line);
+    if (ours && !version.empty()) {
+        const std::string t = "Version " + version;
+        text(f + ImVec2(16 * S, (bar - measure(t, 12).y) / 2), t, 12, C.dim);
+    }
+    if (!pad_used) return;
+    ImVec2 r(o.x + size.x - 16 * S, f.y + bar / 2);
+    if (now == Page::Browse || now == Page::SignIn || now == Page::News) r.x -= hint(r, "B", "Back") + 18 * S;
+    if (now == Page::Home && (area == Area::Page || area == Area::Bar)) r.x -= hint(r, "B", "Menu") + 18 * S;
     if (now == Page::SignIn && keys) r.x -= hint(r, "X", "Delete") + 18 * S;
     r.x -= hint(r, "A", "Select") + 18 * S;
-    if (now == Page::Home) hint(r, "LB  RB", "Menu");
+    if (now == Page::Home) hint(r, "LB  RB", "Pages");
 }

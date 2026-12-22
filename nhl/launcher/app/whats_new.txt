@@ -1,0 +1,7 @@
+1921 | 22 December 2026
+- The launcher tells you when there is an update and what is new in it. It loads it when you press Update.
+- With a controller, up and down in the menu turn the pages and stay in the menu.
+
+1920 | 22 December 2026
+- The launcher updates itself from your server.
+- LB and RB turn the pages.

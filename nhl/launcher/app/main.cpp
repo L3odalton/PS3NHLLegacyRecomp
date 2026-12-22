@@ -70,6 +70,7 @@ void draw_bar(Shell& s, ImVec2 o, float W)
         edge(s.win);
         s.app->save_theme();
     }
+    s.app->focus_on("theme");
     g_buttons = x - o.x;
 }
 
@@ -87,7 +88,10 @@ void frame(Shell& s)
     ImGui::Begin("##main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
     const ImVec2 o = vp->Pos, bar(0, kBar * look::S);
     s.app->draw(o + bar, vp->Size - bar);
+    s.app->zone(App::Area::Bar);
     draw_bar(s, o, vp->Size.x);
+    s.app->zone(App::Area::None);
+    s.app->navigate();
     ImGui::End();
     ImGui::Render();
     const ImVec4 bg = ImGui::ColorConvertU32ToFloat4(look::C.bg);
@@ -125,6 +129,7 @@ bool SDLCALL watch(void* p, SDL_Event* e)
 //   pad <a|b|up|down|left|right>  presses the button       wait <frames>
 //   game|update|dir <path>        as if picked             shot <file.bmp>
 //   size <w> <h>                  of the window             click <x> <y>, in CSS pixels
+//   key <name>                    of the keyboard, SDL's name
 //   type <text>                   played                    until the game has started and ended
 //   idle <seconds>                until the work ends      quit
 struct Script {
@@ -163,6 +168,17 @@ struct Script {
             down = SDL_GetGamepadButtonFromString(a == "lb" ? "leftshoulder" : a == "rb" ? "rightshoulder" : a == "a" || a == "b" ? a.c_str() : ("dp" + a).c_str());
             SDL_SetJoystickVirtualButton(pad, down, true);
             wait = 2;
+        } else if (c == "key") {
+            for (int i = 0; i < 2; i++) {
+                SDL_Event e = {};
+                e.type = i ? SDL_EVENT_KEY_UP : SDL_EVENT_KEY_DOWN;
+                e.key.windowID = SDL_GetWindowID(app.window);
+                e.key.key = SDL_GetKeyFromName(a.c_str());
+                e.key.scancode = SDL_GetScancodeFromName(a.c_str());
+                e.key.down = !i;
+                SDL_PushEvent(&e);
+            }
+            wait = 6;
         } else if (c == "wait") wait = atoi(a.c_str());
         else if (c == "game") app.picked(std::filesystem::is_directory(plat::from_utf8(a)) ? App::Pick::GameFolder : App::Pick::Iso, plat::from_utf8(a));
         else if (c == "update") app.picked(App::Pick::Update, plat::from_utf8(a));
@@ -260,6 +276,7 @@ int main(int, char**)
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.ConfigDebugHighlightIdConflicts = false;
+    io.ConfigNavEscapeClearFocusItem = false;   // B goes back to the menu, the selection stays
     ImGui::GetCurrentContext()->ConfigNavWindowingKeyNext = ImGui::GetCurrentContext()->ConfigNavWindowingKeyPrev = 0;
     ImGui_ImplSDL3_InitForSDLRenderer(s.win, s.ren);
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);     // whichever the player picks up
@@ -293,6 +310,7 @@ int main(int, char**)
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED: app.quit = true; break;
                 case SDL_EVENT_DROP_FILE: app.drop(plat::from_utf8(e.drop.data)); break;
                 case SDL_EVENT_GAMEPAD_BUTTON_DOWN: app.pad_pressed(); break;
+                case SDL_EVENT_GAMEPAD_AXIS_MOTION: if (abs(e.gaxis.value) > 16000) app.pad_pressed(); break;
                 case SDL_EVENT_MOUSE_BUTTON_DOWN:
                 case SDL_EVENT_KEY_DOWN: app.pad_used = false; break;
                 }
