@@ -1839,7 +1839,7 @@ static int s_pp_pending;
 static void present_now(int vrr)
 {
     HRESULT ph = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, vrr ? 0u : 1u, vrr ? DXGI_PRESENT_ALLOW_TEARING : 0u);
-    if (ph == (HRESULT)0x887A0005L || ph == (HRESULT)0x887A0007L) dred_dump("Present");
+    if (ph == (HRESULT)0x887A0005L || ph == (HRESULT)0x887A0006L || ph == (HRESULT)0x887A0007L) dred_dump("Present");
 }
 static unsigned long long s_pp_present_us, s_pp_wait_us;   /* #226: last pp_issue split */
 static int pp_issue(void)
@@ -2796,40 +2796,50 @@ static void dred_dump(const char* where)
     fflush(stdout);
 }
 
+/* [NHL local patch] Wait until the GPU has reached `want`. A GPU that stands still for seconds may
+ * still come back: as long as the device is there, the list it runs must not lose its command
+ * allocator or its upload set. A frame wait that gave up after 2 s did just that (device hung for
+ * good, and the DRED report lost; run game_20261223_235154: STUCK at op 2622 of a list re-recorded
+ * with 1919 ops). Windows removes a hung device after some seconds, which ends the wait; 30 s is the
+ * limit should it never do so (an endless wait here stops the whole emulation, see wait_for_gpu). */
+static int gpu_wait(ID3D12Fence* fence, HANDLE ev, u64 want, const char* who)
+{
+    for (int tries = 0; ; ) {   /* tries = waits of 2 s that ran out */
+        const u64 got = fence->lpVtbl->GetCompletedValue(fence);
+        if (got == ~0ull) { dred_dump(who); return 0; }   /* the device is gone: every fence reads as complete */
+        if (got >= want) {
+            if (tries) { printf("[D3D12] %s: the GPU came back%c", who, 10); fflush(stdout); }
+            return 1;
+        }
+        if (tries >= 15) { printf("[D3D12] %s: giving up on the GPU%c", who, 10); fflush(stdout); return 0; }
+        fence->lpVtbl->SetEventOnCompletion(fence, want, ev);
+        while (WaitForSingleObject(ev, 2000) == WAIT_OBJECT_0)   /* an event left over from an earlier wait may come first */
+            if (fence->lpVtbl->GetCompletedValue(fence) >= want) break;
+        if (fence->lpVtbl->GetCompletedValue(fence) >= want) continue;
+        HRESULT rr = s_d3d.device->lpVtbl->GetDeviceRemovedReason(s_d3d.device);
+        printf("[D3D12] %s STUCK %ds: want %llu got %llu removed=0x%08lX%c", who, 2 * ++tries,
+               (unsigned long long)want, (unsigned long long)fence->lpVtbl->GetCompletedValue(fence), (long)rr, 10);
+        fflush(stdout);
+        if (rr != 0) { dred_dump(who); return 0; }
+    }
+}
+
 static void wait_for_gpu(void)
 {
     u32 fi = s_d3d.frame_index;
     s_d3d.fence_values[fi]++;
     s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, s_d3d.fence_values[fi]);
 
-    if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < s_d3d.fence_values[fi]) {
-        s_d3d.fence->lpVtbl->SetEventOnCompletion(
-            s_d3d.fence, s_d3d.fence_values[fi], s_d3d.fence_event);
-        /* NEVER wait unbounded here: this runs on the vblank ticker, which also
-         * drives the guest's vblank handlers, the FIFO drain, and the fence
-         * publication. A device removal (TDR) leaves the D3D12 fence unsignaled
-         * forever and an INFINITE wait silently froze the ENTIRE emulation --
-         * observed on LBP as a boot that died the moment the 2048x2048
-         * offscreen RT was created (last log line), every guest thread parked.
-         * Degrade loudly instead: bounded waits + the removal reason, then
-         * carry on (subsequent D3D calls fail visibly but the game keeps
-         * running headless). */
-        for (int tries = 0; tries < 3; tries++) {
-            if (WaitForSingleObject(s_d3d.fence_event, 2000) != WAIT_TIMEOUT)
-                return;
-            HRESULT rr = s_d3d.device->lpVtbl->GetDeviceRemovedReason(s_d3d.device);
-            printf("[D3D12] wait_for_gpu STUCK %ds: want %llu got %llu removed=0x%08lX\n",
-                   2 * (tries + 1),
-                   (unsigned long long)s_d3d.fence_values[fi],
-                   (unsigned long long)s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence),
-                   (long)rr);
-            fflush(stdout);
-            if (rr != 0 /* S_OK: device still alive, keep waiting a bit */) {
-                dred_dump("wait_for_gpu");
-                break;
-            }
-        }
-    }
+    /* NEVER wait unbounded here: this runs on the vblank ticker, which also
+     * drives the guest's vblank handlers, the FIFO drain, and the fence
+     * publication. A device removal (TDR) leaves the D3D12 fence unsignaled
+     * forever and an INFINITE wait silently froze the ENTIRE emulation --
+     * observed on LBP as a boot that died the moment the 2048x2048
+     * offscreen RT was created (last log line), every guest thread parked.
+     * Degrade loudly instead: bounded waits + the removal reason, then
+     * carry on (subsequent D3D calls fail visibly but the game keeps
+     * running headless). */
+    gpu_wait(s_d3d.fence, s_d3d.fence_event, s_d3d.fence_values[fi], "wait_for_gpu");
 }
 
 /* [NHL local patch] RSX thread split, GPU overlap: s_par_done[p] = the value s_par_fence
@@ -2849,14 +2859,7 @@ static void par_mark_submitted(int p)
 static void par_wait(int p)
 {
     if (!s_par_fence || !s_par_event) { wait_for_gpu(); return; }
-    const u64 want = s_par_done[p];
-    for (int tries = 0; tries < 3 && s_par_fence->lpVtbl->GetCompletedValue(s_par_fence) < want; tries++) {
-        s_par_fence->lpVtbl->SetEventOnCompletion(s_par_fence, want, s_par_event);
-        if (WaitForSingleObject(s_par_event, 2000) != WAIT_TIMEOUT) continue;
-        printf("[D3D12] par_wait STUCK: set %d want %llu got %llu%c", p, (unsigned long long)want,
-               (unsigned long long)s_par_fence->lpVtbl->GetCompletedValue(s_par_fence), 10);
-        fflush(stdout);
-    }
+    gpu_wait(s_par_fence, s_par_event, s_par_done[p], "par_wait");
 }
 static int rs_mode(void);
 /* 1 = this render may start while the GPU still executes the frame before */
@@ -2876,18 +2879,7 @@ static void move_to_next_frame(void)
 
     s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
 
-    if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < s_d3d.fence_values[s_d3d.frame_index]) {
-        s_d3d.fence->lpVtbl->SetEventOnCompletion(
-            s_d3d.fence, s_d3d.fence_values[s_d3d.frame_index], s_d3d.fence_event);
-        if (WaitForSingleObject(s_d3d.fence_event, 2000) == WAIT_TIMEOUT) {
-            HRESULT rr = s_d3d.device->lpVtbl->GetDeviceRemovedReason(s_d3d.device);
-            printf("[D3D12] FENCE STUCK 2s: want %llu got %llu removed=0x%08lX\n",
-                   (unsigned long long)s_d3d.fence_values[s_d3d.frame_index],
-                   (unsigned long long)s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence),
-                   (long)rr);
-            if (rr != 0) dred_dump("move_to_next_frame");
-        }
-    }
+    gpu_wait(s_d3d.fence, s_d3d.fence_event, s_d3d.fence_values[s_d3d.frame_index], "frame wait");
 
     s_d3d.fence_values[s_d3d.frame_index] = current_fence + 1;
 }
@@ -11322,7 +11314,7 @@ skip_dump_consider: ;
             else present_now(1);
         } else
         { HRESULT _ph = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, (UINT)s_sync, 0);   /* skipped for an offscreen-only batch */
-          if (_ph == (HRESULT)0x887A0005L || _ph == (HRESULT)0x887A0007L) dred_dump("Present"); }
+          if (_ph == (HRESULT)0x887A0005L || _ph == (HRESULT)0x887A0006L || _ph == (HRESULT)0x887A0007L) dred_dump("Present"); }
     }
 
     if (!held) move_to_next_frame();   /* [#164] a held present advances when it is issued */
