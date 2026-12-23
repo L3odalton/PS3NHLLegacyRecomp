@@ -1,3 +1,6 @@
+1.0.6 | 23 December 2026
+- Fixed: the roster update for online games failed again and again. It is now loaded without a question.
+
 1.0.5 | 23 December 2026
 - A season can bring each team's own goal horn and song. Your choice under Custom Music comes first.
 

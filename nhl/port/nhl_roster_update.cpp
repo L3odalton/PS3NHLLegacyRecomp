@@ -7,8 +7,10 @@
  * makes leagues from, and names it "lc-<checksum of the file>". Here the save is converted as every roster the game
  * loads (nhl_roster.cpp) and its tables go into the image the game's own save function makes of the group.
  *
- * The file is kept in dev_hdd0/lc_rosters. The next time the game goes online it is loaded from there without a
- * question; nothing changes in the player's saved rosters. The version players send each other is the game's own.
+ * The game reads its download 4096 bytes a frame, 10 s for a roster at 60 fps. So the check fetches the file itself
+ * (under a second) and the player is not asked; the game's own way is left for when that fails.
+ *
+ * The file is kept in dev_hdd0/lc_rosters. The next time the game goes online it is loaded from there; nothing changes in the player's saved rosters. The version players send each other is the game's own.
  * In an online league nothing is touched: its roster comes from the league.
  * Hooks: tools/nhl_hooks.py ROSTER-CHECK, ROSTER-UPDATE. */
 #include <cstdint>
@@ -26,6 +28,8 @@ extern "C" void ps3_fs_translate(const char* guest, char* out, size_t cap);
 extern "C" const char* nhl_roster_last_error;
 /* nhl_roster.cpp: the tables of roster file `f`, as the game would load it, into the group image `img`. */
 int nhl_roster_into_group(const uint8_t* f, size_t n, std::vector<uint8_t>& img);
+/* nhl_online.cpp */
+std::string nhl_online_get(const char* ip, const std::string& path, size_t most);
 int nhl_roster_same_rows(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b);
 
 #ifndef DRAIN_TRAMPOLINE
@@ -140,6 +144,17 @@ std::filesystem::path stored(const std::string& id)
     return std::filesystem::path(dir) / (id + ".sav");
 }
 
+void keep(const std::string& id, const std::vector<uint8_t>& file)
+{
+    std::error_code ec;
+    const std::filesystem::path path = stored(id);
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (FILE* f = fopen(path.string().c_str(), "wb")) {
+        const bool wrote = fwrite(file.data(), 1, file.size(), f) == file.size();
+        if ((fclose(f) != 0) || !wrote) std::filesystem::remove(path, ec);
+    }
+}
+
 }  // namespace
 
 /* Entry of func_00F1C448, r5 = the server's version. Sets the game's switch for the check: on, and the game
@@ -164,6 +179,17 @@ extern "C" void nhl_roster_update_check(ppu_context* ctx)
     if (!file.empty() && load_roster(g, id, file)) return;
     printf("[online] roster update: the server has %s\n", id.c_str());
     fflush(stdout);
+    if (const char* ip = getenv("PS3_NET_REDIRECT"); ip && *ip) {
+        const std::string got = nhl_online_get(ip, "/osdk/roster/" + id, 0x2000000);
+        printf("[online] roster update: fetched %zu bytes\n", got.size());
+        fflush(stdout);
+        if (!got.empty()) {
+            file.assign(got.begin(), got.end());
+            if (load_roster(g, id, file)) keep(id, file);
+            else g_failed = id;
+            return;
+        }
+    }
     vm_base[kCheckSwitch] = 1;
 }
 
@@ -178,15 +204,7 @@ extern "C" int nhl_roster_update_apply(ppu_context* ctx)
     if (data >= 0x10000 && data < 0xF0000000u && n > 0x30 && n < 0x2000000) {
         const std::vector<uint8_t> file(vm_base + data, vm_base + data + n);
         { Guest g(ctx); ok = load_roster(g, id, file); }
-        if (ok) {
-            std::error_code ec;
-            const std::filesystem::path path = stored(id);
-            std::filesystem::create_directories(path.parent_path(), ec);
-            if (FILE* f = fopen(path.string().c_str(), "wb")) {
-                const bool wrote = fwrite(file.data(), 1, file.size(), f) == file.size();
-                if ((fclose(f) != 0) || !wrote) std::filesystem::remove(path, ec);
-            }
-        }
+        if (ok) keep(id, file);
     }
     if (!ok) g_failed = id;
     ctx->gpr[3] = ok ? 1 : 0;

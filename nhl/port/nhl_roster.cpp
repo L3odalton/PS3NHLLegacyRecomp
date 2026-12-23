@@ -3079,6 +3079,29 @@ static int hook_transform(const unsigned char* in, size_t n, int writing, unsign
     return 1;
 }
 
+/* A player without a growth speed (0 in the table) gets a random one each time the game loads a roster. The server's
+ * roster has to be the same for every player, and is compared after the load: the speed comes from the player's
+ * number here, as often each as the game draws them. */
+static void set_growth_speed(uint8_t* table)
+{
+    const uint32_t rec = be32(table + 8), cnt = be16(table + 0x16), nf = table[0x1C];
+    uint32_t speed = 0, speed_bits = 0, id = 0, id_bits = 0;
+    for (uint32_t j = 0; j < nf; j++) {
+        const uint8_t* f = table + 0x28 + j * 16;
+        if (!memcmp(f + 8, "EsZw", 4)) { speed = be32(f + 4); speed_bits = be32(f + 12); }
+        if (!memcmp(f + 8, "zIBw", 4)) { id = be32(f + 4); id_bits = be32(f + 12); }
+    }
+    if (speed_bits != 4 || !id_bits || (speed + 4 + 7) / 8 > rec || (id + id_bits + 7) / 8 > rec) return;
+    for (uint32_t r = 0; r < cnt; r++) {
+        uint8_t* row = table + 0x28 + nf * 16 + r * rec;
+        auto get = [row](uint32_t at, uint32_t n) { uint32_t v = 0; for (; n--; at++) v = v << 1 | (row[at >> 3] >> (7 - (at & 7)) & 1); return v; };
+        if (get(speed, 4)) continue;
+        const uint32_t h = (get(id, id_bits) * 2654435761u >> 16) % 100;
+        const uint32_t v = h < 52 ? 3 : h < 79 ? 1 : h < 93 ? 2 : h < 97 ? 5 : 4;
+        for (uint32_t b = 0; b < 4; b++) if (v >> (3 - b) & 1) row[(speed + b) >> 3] |= (uint8_t)(0x80 >> ((speed + b) & 7));
+    }
+}
+
 /* [NHL-LC] The server's roster (nhl_roster_update.cpp). `img` is a database image as the game saves it from
  * memory; every table of it is replaced by that of roster file `f`, converted as if the game loaded the file. The
  * image keeps its size and its tables their place. 1 = done. */
@@ -3114,6 +3137,7 @@ int nhl_roster_into_group(const uint8_t* f, size_t n, std::vector<uint8_t>& img)
         }
         memcpy(&img[h + 0x16], &db[s + 0x16], 2);
         memcpy(&img[h + 0x28 + desc], &db[s + 0x28 + desc], len - 0x28 - desc);
+        if (name == "yvSd" || name == "yuHm") set_growth_speed(&img[h]);   /* skaters, goalies */
     }
     db_fix_crcs(img, isize);
     return 1;

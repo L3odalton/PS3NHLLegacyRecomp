@@ -89,8 +89,10 @@ void put_text(uint32_t ea, uint32_t len, const std::string& s)
     memcpy(p, s.data(), s.size() < len - 1 ? s.size() : len - 1);
 }
 
-/* GET kCaRoute from ip:kHttpPort; the body of a 200 reply, or "" on any failure. */
-std::string fetch_ca(const char* ip)
+}  // namespace
+
+/* GET path from ip:kHttpPort; the body of a 200 reply, or "" on any failure, also if it is not whole. */
+std::string nhl_online_get(const char* ip, const std::string& path, size_t most)
 {
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return "";
@@ -113,16 +115,19 @@ std::string fetch_ca(const char* ip)
             ioctlsocket(s, FIONBIO, &nonblocking);
             const DWORD ms = kTimeoutMs;
             setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
-            const std::string req = std::string("GET ") + kCaRoute + " HTTP/1.0\r\nHost: " + ip + "\r\n\r\n";
+            const std::string req = "GET " + path + " HTTP/1.0\r\nHost: " + ip + "\r\n\r\n";
             if (send(s, req.data(), static_cast<int>(req.size()), 0) == static_cast<int>(req.size())) {
                 std::string resp;
-                char buf[4096];
+                char buf[16384];
                 int n;
-                while (resp.size() < 65536 && (n = recv(s, buf, sizeof buf, 0)) > 0) resp.append(buf, n);
+                while (resp.size() < most && (n = recv(s, buf, sizeof buf, 0)) > 0) resp.append(buf, n);
                 const size_t line = resp.find("\r\n"), head = resp.find("\r\n\r\n");
                 if (resp.compare(0, 5, "HTTP/") == 0 && head != std::string::npos &&
-                    resp.find(" 200") < line)
+                    resp.find(" 200") < line) {
                     body = resp.substr(head + 4);
+                    const size_t length = resp.find("\r\nContent-Length: ");
+                    if (length < head && strtoull(resp.c_str() + length + 18, nullptr, 10) != body.size()) body.clear();
+                }
             }
         }
     }
@@ -131,14 +136,12 @@ std::string fetch_ca(const char* ip)
     return body;
 }
 
-}  // namespace
-
 extern "C" void nhl_online_boot(void)
 {
     const char* ip = getenv("PS3_NET_REDIRECT");
     if (!ip || !*ip) return;
 
-    const std::string text = fetch_ca(ip);
+    const std::string text = nhl_online_get(ip, kCaRoute, 65536);
     if (text.empty()) {
         printf("[online] no certificate authority from %s:%u%s (server not running?): "
                "online play will fail until the game is restarted with the server up\n",
