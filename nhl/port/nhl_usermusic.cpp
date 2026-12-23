@@ -26,12 +26,18 @@
  * relative to the library, so a context the game saves in its profile still
  * resolves on the next boot as long as the file stays where it was.
  *
+ * [NHL-HORN] The season's goal horns: USRDIR/goal_horns/<team>.mp3 of the game data (the server's season or a
+ * mod), <team> the game's team number (0 Anaheim .. 31 Vegas). When a match loads, the home team gets its file
+ * as if it were chosen under Custom Music > Home Goal Horn, unless the player chose something there. They are
+ * lists of one track, which the Custom Music screens do not show, and play at a level of their own.
+ *
  * NHL_USERMUSIC=0 restores the old behaviour (both initialisers fail).
  */
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "ppu_recomp.h"   /* [NHL-HORN] ppu_context */
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -60,6 +66,7 @@ extern "C" void ps3_hle_register(uint32_t nid, const char* name, void* handler);
 extern "C" int32_t cellSysutilQueueGuestCallbackArgs(uint32_t opd, const uint64_t args[8]);
 extern "C" uint8_t* vm_base;
 extern "C" uint32_t ppu_hle_inject_base;
+extern "C" void ps3_fs_translate(const char* guest, char* out, size_t cap);
 
 namespace {
 
@@ -149,12 +156,14 @@ struct Track {
     int64_t      size = 0;
     int          codec = CODEC_UNKNOWN;
     int64_t      duration_ms = -1;   /* filled lazily */
+    bool         horn = false;       /* [NHL-HORN] the season's */
 };
 struct List {
     std::wstring path;
     std::string  name;
     uint64_t     hash = 0;
     std::vector<int> tracks;
+    bool         horn = false;
 };
 struct Search {
     int type = CT_NONE;              /* entry type: CT_MUSIC or CT_MUSICLIST */
@@ -250,6 +259,30 @@ void add_track(const std::wstring& dir, const std::wstring& rel_dir, const std::
     g_tracks.push_back(std::move(t));
 }
 
+/* [NHL-HORN] */
+constexpr int kHornTeams = 32;
+uint64_t horn_list_hash(int team) { return fnv(L"<goal horn>\\" + std::to_wstring(team)); }
+
+void add_goal_horns()
+{
+    char dir[1024] = {};
+    ps3_fs_translate("/dev_hdd0/game/BLUS31540/USRDIR/goal_horns", dir, sizeof dir);
+    wchar_t wdir[1024] = {};
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, dir, -1, wdir, 1024)) MultiByteToWideChar(CP_ACP, 0, dir, -1, wdir, 1024);
+    for (int team = 0; team < kHornTeams; ++team) {
+        const std::wstring name = std::to_wstring(team) + L".mp3";
+        if (GetFileAttributesW((std::wstring(wdir) + L"\\" + name).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        List l;
+        l.path = wdir;
+        l.name = "Goal horn " + std::to_string(team);
+        l.hash = horn_list_hash(team);
+        l.horn = true;
+        g_lists.push_back(std::move(l));
+        add_track(wdir, L"<goal horn>", name, (int)g_lists.size() - 1);
+        g_tracks.back().horn = true;
+    }
+}
+
 /* Rebuilds the library. Hashes are path-based, so ids stay valid across
  * rescans; durations already probed are carried over. Caller holds g_mx. */
 void scan_library()
@@ -275,6 +308,7 @@ void scan_library()
     }
     for (auto& [name, is_dir] : entries)
         if (!is_dir) add_track(root, L"", name, -1);
+    add_goal_horns();
     for (Track& t : g_tracks)
         if (t.duration_ms < 0)
             for (const Track& o : keep) if (o.hash == t.hash) { t.duration_ms = o.duration_ms; break; }
@@ -470,6 +504,7 @@ int  g_status = ST_DORMANT;
 Decoder* g_dec = nullptr;
 uint64_t g_track_frames = 0;         /* frames handed out for the current track */
 bool g_end_pending = false;          /* short track: START sent, END owed */
+bool g_horn = false;                 /* [NHL-HORN] the current track is the season's horn */
 
 void queue_search_cb(int ev, uint32_t result, uint32_t param)
 {
@@ -533,7 +568,7 @@ bool open_current()
             std::lock_guard<std::mutex> l(g_mx);
             if (g_tracks.empty()) scan_library();
             const int t = find_track(g_sel.hashes[g_order[(size_t)g_cur]]);
-            if (t >= 0) path = g_tracks[(size_t)t].path;
+            if (t >= 0) { path = g_tracks[(size_t)t].path; g_horn = g_tracks[(size_t)t].horn; }
         }
         if (!path.empty()) {
             auto* d = new Decoder;
@@ -636,7 +671,7 @@ uint64_t um_cellSearchStartListSearch(uint64_t type, uint64_t order, uint64_t ou
     Search s;
     s.type = CT_MUSICLIST;
     s.list_type = t;
-    for (size_t i = 0; i < g_lists.size(); ++i) s.items.push_back((int)i);
+    for (size_t i = 0; i < g_lists.size(); ++i) if (!g_lists[i].horn) s.items.push_back((int)i);
     const uint32_t id = start_search(std::move(s), SEV_LIST, (uint32_t)out_id);
     UM_LOG("cellSearchStartListSearch(type=%d, order=%d) -> id %u, %zu lists\n", t, (int)order, id, g_lists.size());
     return 0;
@@ -674,7 +709,7 @@ uint64_t um_cellSearchStartContentSearch(uint64_t type, uint64_t key, uint64_t o
     scan_library();
     Search s;
     s.type = CT_MUSIC;
-    for (size_t i = 0; i < g_tracks.size(); ++i) s.items.push_back((int)i);
+    for (size_t i = 0; i < g_tracks.size(); ++i) if (!g_tracks[i].horn) s.items.push_back((int)i);
     const uint32_t id = start_search(std::move(s), SEV_CONTENT, (uint32_t)out_id);
     UM_LOG("cellSearchStartContentSearch(all music, key=%d, order=%d) -> id %u, %zu tracks\n", (int)key, (int)order, id, g_tracks.size());
     return 0;
@@ -1015,11 +1050,13 @@ uint64_t um_cellMusicDecodeRead2(uint64_t buf, uint64_t start_time, uint64_t req
         UM_LOG("user music gain %+.1f dB (x%.2f)\n", db, g);
         return g;
     }();
+    static const float s_horn_gain = (float)std::pow(10.0, 12.0 / 20.0);   /* [NHL-HORN] for files of -14 LUFS */
+    const float gain = g_horn ? s_horn_gain : s_gain;
     uint8_t* dst = G(b);
     if (give) {
         const float* src = g_dec->out.data() + 2 * g_dec->out_pos;
         for (size_t i = 0; i < give * 2; ++i) {
-            const float f = std::min(8.0f, std::max(-8.0f, src[i] * s_gain));
+            const float f = std::min(8.0f, std::max(-8.0f, src[i] * gain));
             uint32_t v;
             std::memcpy(&v, &f, 4);
             v = _byteswap_ulong(v);
@@ -1050,6 +1087,36 @@ uint64_t um_cellMusicDecodeRead2(uint64_t buf, uint64_t start_time, uint64_t req
 }
 
 } // namespace
+
+/* [NHL-HORN] Hooks in func_00688AA4, which makes the match's music from the profile's Custom Audio table. An entry
+ * is a content id of 16 bytes, u16 kind (0 the game's own, 1 the player's, 9 none) and u16 order. The two calls
+ * after the first ask for kind and order of the entry it returned. */
+extern "C" int nhl_goal_horn_season = 0;   /* this match's horn is the season's */
+static const uint32_t kHornEntry = 0x00138000u;   /* + inject base, beside the callback params */
+
+extern "C" void nhl_goal_horn_entry(ppu_context* ctx, int team)
+{
+    nhl_goal_horn_season = 0;
+    const uint32_t entry = (uint32_t)ctx->gpr[3];
+    if (team < 0 || team >= kHornTeams) return;
+    for (uint32_t i = 0; i < 0x12; ++i) if (G(entry)[i]) return;     /* the player's own choice */
+    std::lock_guard<std::mutex> l(g_mx);
+    if (!g_search_init) return;
+    const uint64_t h = horn_list_hash(team);
+    if (find_list(h) < 0) return;
+    const uint32_t a = ppu_hle_inject_base + kHornEntry;
+    if (!VirtualAlloc(G(a), 0x1000, MEM_COMMIT, PAGE_READWRITE)) return;
+    write_content_id(a, CT_MUSICLIST, h);
+    G(a)[0x10] = 0; G(a)[0x11] = 1; G(a)[0x12] = 0; G(a)[0x13] = 0;
+    ctx->gpr[3] = a;
+    nhl_goal_horn_season = 1;
+    UM_LOG("goal horn of the season for team %d\n", team);
+}
+
+extern "C" void nhl_goal_horn_field(ppu_context* ctx, uint32_t entry, int at)
+{
+    if (nhl_goal_horn_season && entry == ppu_hle_inject_base + kHornEntry) ctx->gpr[3] = G(entry)[at] << 8 | G(entry)[at + 1];
+}
 
 extern "C" void nhl_usermusic_register(void)
 {

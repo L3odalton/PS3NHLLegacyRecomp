@@ -1,3 +1,6 @@
+1.0.5 | 23 December 2026
+- A season can bring each team's own goal horn and song. Your choice under Custom Music comes first.
+
 1.0.4 | 23 December 2026
 - Fixed: a player's season statistics and the award winners showed the season as 2015/2016.
 
