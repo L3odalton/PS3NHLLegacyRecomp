@@ -28,7 +28,8 @@
  *
  * [NHL-HORN] The season's goal horns: USRDIR/goal_horns/<team>.mp3 of the game data (the server's season or a
  * mod), <team> the game's team number (0 Anaheim .. 31 Vegas). When a match loads, the home team gets its file
- * as if it were chosen under Custom Music > Home Goal Horn, unless the player chose something there. They are
+ * as if it were chosen under Custom Music > Home Goal Horn, unless the player chose something there that is
+ * still in the music folder. They are
  * lists of one track, which the Custom Music screens do not show, and play at a level of their own.
  *
  * NHL_USERMUSIC=0 restores the old behaviour (both initialisers fail).
@@ -1096,8 +1097,14 @@ static const uint32_t kSongToHorn = 11 * 20;        /* from a team's entry Home 
 static const uint16_t kNoMusic = 9;
 static bool s_season_horn = false;                  /* the entry asked for last is the season's horn */
 
-static bool entry_unset(uint32_t entry)             /* the player chose nothing here */
+/* The player chose nothing here, or a song that is no longer in the music folder: the game would play nothing. */
+static bool entry_unset(uint32_t entry)
 {
+    int type = 0; uint64_t hash = 0;
+    if (G(entry)[0x10] == 0 && G(entry)[0x11] == 1 && read_content_id(entry, &type, &hash)) {
+        std::lock_guard<std::mutex> l(g_mx);
+        if (g_search_init && find_track(hash) < 0 && find_list(hash) < 0) return true;
+    }
     for (uint32_t i = 0; i < 0x12; ++i) if (G(entry)[i]) return false;
     return true;
 }
