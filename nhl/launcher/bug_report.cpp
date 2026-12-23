@@ -135,9 +135,12 @@ std::string gpu_names()
     for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
         DXGI_ADAPTER_DESC1 d;
         if (SUCCEEDED(a->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
-            char line[320];
-            snprintf(line, sizeof line, "%s%s (%llu MB)", out.empty() ? "" : "; ", narrow(d.Description).c_str(),
-                     (unsigned long long)(d.DedicatedVideoMemory >> 20));
+            char line[320], driver[48] = "";
+            LARGE_INTEGER v;
+            if (SUCCEEDED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v)))
+                snprintf(driver, sizeof driver, ", driver %u.%u.%u.%u", HIWORD(v.HighPart), LOWORD(v.HighPart), HIWORD(v.LowPart), LOWORD(v.LowPart));
+            snprintf(line, sizeof line, "%s%s (%llu MB%s)", out.empty() ? "" : "; ", narrow(d.Description).c_str(),
+                     (unsigned long long)(d.DedicatedVideoMemory >> 20), driver);
             out += line;
         }
         a->Release();

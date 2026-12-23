@@ -1,3 +1,7 @@
+1.0.7 | 24 December 2026
+- Fixed: no goal horn when the song you chose for it is no longer in the music folder.
+- When the graphics card stops for a few seconds, the game now waits for it.
+
 1.0.6 | 23 December 2026
 - Fixed: the roster update for online games failed again and again. It is now loaded without a question.
 
