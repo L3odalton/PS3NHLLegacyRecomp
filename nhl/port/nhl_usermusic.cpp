@@ -1089,33 +1089,50 @@ uint64_t um_cellMusicDecodeRead2(uint64_t buf, uint64_t start_time, uint64_t req
 } // namespace
 
 /* [NHL-HORN] Hooks in func_00688AA4, which makes the match's music from the profile's Custom Audio table. An entry
- * is a content id of 16 bytes, u16 kind (0 the game's own, 1 the player's, 9 none) and u16 order. The two calls
- * after the first ask for kind and order of the entry it returned. */
-extern "C" int nhl_goal_horn_season = 0;   /* this match's horn is the season's */
-static const uint32_t kHornEntry = 0x00138000u;   /* + inject base, beside the callback params */
+ * is a content id of 16 bytes, u16 kind (0 the game's own, 1 the player's, 9 "No Music") and u16 order. For each
+ * use the function asks for the entry, its kind and its order, one after the other. */
+static const uint32_t kHornEntry = 0x00138000u;     /* + inject base, beside the callback params */
+static const uint32_t kSongToHorn = 11 * 20;        /* from a team's entry Home Goal to its Home Goal Horn */
+static const uint16_t kNoMusic = 9;
+static bool s_season_horn = false;                  /* the entry asked for last is the season's horn */
 
+static bool entry_unset(uint32_t entry)             /* the player chose nothing here */
+{
+    for (uint32_t i = 0; i < 0x12; ++i) if (G(entry)[i]) return false;
+    return true;
+}
+
+static bool season_has_horn(int team)
+{
+    if (team < 0 || team >= kHornTeams) return false;
+    std::lock_guard<std::mutex> l(g_mx);
+    return g_search_init && find_list(horn_list_hash(team)) >= 0;
+}
+
+/* Home Goal Horn: the season's, unless the player chose one. */
 extern "C" void nhl_goal_horn_entry(ppu_context* ctx, int team)
 {
-    nhl_goal_horn_season = 0;
-    const uint32_t entry = (uint32_t)ctx->gpr[3];
-    if (team < 0 || team >= kHornTeams) return;
-    for (uint32_t i = 0; i < 0x12; ++i) if (G(entry)[i]) return;     /* the player's own choice */
-    std::lock_guard<std::mutex> l(g_mx);
-    if (!g_search_init) return;
-    const uint64_t h = horn_list_hash(team);
-    if (find_list(h) < 0) return;
+    s_season_horn = false;
+    if (!entry_unset((uint32_t)ctx->gpr[3]) || !season_has_horn(team)) return;
     const uint32_t a = ppu_hle_inject_base + kHornEntry;
     if (!VirtualAlloc(G(a), 0x1000, MEM_COMMIT, PAGE_READWRITE)) return;
-    write_content_id(a, CT_MUSICLIST, h);
+    write_content_id(a, CT_MUSICLIST, horn_list_hash(team));
     G(a)[0x10] = 0; G(a)[0x11] = 1; G(a)[0x12] = 0; G(a)[0x13] = 0;
     ctx->gpr[3] = a;
-    nhl_goal_horn_season = 1;
+    s_season_horn = true;
     UM_LOG("goal horn of the season for team %d\n", team);
 }
 
-extern "C" void nhl_goal_horn_field(ppu_context* ctx, uint32_t entry, int at)
+extern "C" void nhl_goal_horn_field(ppu_context* ctx, int at)
 {
-    if (nhl_goal_horn_season && entry == ppu_hle_inject_base + kHornEntry) ctx->gpr[3] = G(entry)[at] << 8 | G(entry)[at + 1];
+    const uint8_t* e = G(ppu_hle_inject_base + kHornEntry);
+    if (s_season_horn) ctx->gpr[3] = (uint64_t)(e[at] << 8 | e[at + 1]);
+}
+
+/* Home Goal, which follows the horn: the season's horn has the song in it, so none unless the player chose one. */
+extern "C" void nhl_goal_song_kind(ppu_context* ctx, int team, uint32_t entry)
+{
+    if (entry_unset(entry) && entry_unset(entry + kSongToHorn) && season_has_horn(team)) ctx->gpr[3] = kNoMusic;
 }
 
 extern "C" void nhl_usermusic_register(void)
